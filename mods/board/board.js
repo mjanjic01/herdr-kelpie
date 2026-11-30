@@ -9,6 +9,7 @@ import { noteOf, plain, clip } from "./note.js";
 import { limitLine } from "./limit.js";
 
 const CARD_W = 250;
+const PR_SHOWN = 2; // PR numbers a card shows before "+N"
 
 // Why a handed-off task waits: what its member works on now, on this board.
 const waitText = (t, m) => {
@@ -188,20 +189,29 @@ export class Board extends View {
   }
 
   // The task's pull requests: a GitHub mark and their numbers, colored by state.
-  // A click opens the PR in the browser on this Mac.
+  // A click opens the PR in the browser on this Mac. A card shows PR_SHOWN of
+  // them, open ones first, then the newest; "+N" stands for the rest (its
+  // tooltip lists them, the task dialog shows all).
   prChips(t, ghost) {
     const tm = theme();
     const color = (p) => (p.state === "MERGED" ? tm.ansi5 : p.state === "CLOSED" ? tm.dim : p.draft ? tm.muted : tm.working ?? tm.foreground);
     const word = (p) => (p.state === "MERGED" ? "merged" : p.state === "CLOSED" ? "closed" : p.draft ? "draft" : p.state === "OPEN" ? "open" : "");
+    const rank = (p) => (p.state === "OPEN" ? 0 : p.state === "MERGED" ? 1 : 2);
+    const sorted = [...t.prs].sort((a, b) => rank(a) - rank(b) || (b.number ?? 0) - (a.number ?? 0));
+    const shown = sorted.length > PR_SHOWN + 1 ? sorted.slice(0, PR_SHOWN) : sorted;
+    const rest = sorted.slice(shown.length);
     return h_flex().items_center().gap(4).flex_none()
       .child(svg("mods/board/github.svg").size(11).text_color(tm.muted))
-      .children(t.prs.map((p) => div().id(`pr-${t.id}-${p.number}`).text_color(color(p))
+      .children(shown.map((p) => div().id(`pr-${t.id}-${p.number}`).text_color(color(p))
         .when(p.state === "CLOSED", (el) => el.line_through())
         .when(!ghost, (el) => el.cursor_pointer().hover((s) => s.underline())
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .on_click((_e, cx) => { cx.stop_propagation(); if (p.url) openFile(p.url).catch(() => {}); }))
         .tooltip(`#${p.number} ${word(p)}`.trim())
-        .child(`#${p.number}`)));
+        .child(`#${p.number}`)))
+      .when(rest.length > 0, (el) => el.child(div().id(`pr-more-${t.id}`).text_color(tm.muted)
+        .tooltip(rest.map((p) => `#${p.number} ${word(p)}`.trim()).join(", "))
+        .child(`+${rest.length}`)));
   }
 
   columnView(col, list) {
