@@ -144,6 +144,8 @@ export class Board extends View {
     const prog = knownNow().find((p) => p.key === m?.program);
     const starting = Boolean(this.starting[t.id]) && !run;
     const canStart = Boolean(m) && !run && !starting && t.column !== "done" && !depsOpen(t).length;
+    const hasPrs = (t.prs?.length ?? 0) > 0;
+    const prRow = hasPrs && ((!ghost && (Boolean(t.attention) || canStart)) || starting);
     return v_flex().id(ghost ? `ghost-${t.id}` : `card-${t.id}`).w_full().p(10).gap(7).rounded(8).flex_none()
       .bg(tm.surface).border_1().border_color(t.attention ? tm.blocked : this.drag === t.id && !ghost ? tm.accent : tm.border)
       .when(this.drag === t.id && !ghost, (el) => el.opacity(0.35))
@@ -175,13 +177,15 @@ export class Board extends View {
           .child(div().text_size(11).text_color(tm.muted).child(clip(plain(n.body), 160))));
       })
       .when(Boolean(err), (el) => el.child(div().text_size(11).text_color(tm.blocked).child(err)))
+      // With a button in the footer, the PR numbers get a row of their own, so neither is cut off.
+      .when(prRow, (el) => el.child(h_flex().text_size(10.5).child(this.prChips(t, ghost))))
       .child(h_flex().items_center().gap(6).text_size(10.5).text_color(tm.dim)
         .child(div().child(`${t.runs?.length ?? 0} run${(t.runs?.length ?? 0) === 1 ? "" : "s"}`))
         .when((t.attachments?.length ?? 0) > 0, (el) => el.child(div().child(`📎 ${t.attachments.length}`)))
         .child(div().child("·"))
         .child(div().child(ago(t.updated ?? t.created)))
         .child(div().flex_1())
-        .when((t.prs?.length ?? 0) > 0, (el) => el.child(this.prChips(t, ghost)))
+        .when(hasPrs && !prRow, (el) => el.child(this.prChips(t, ghost)))
         .when(Boolean(t.attention) && !ghost, (el) => el.child(tiny(`unblock-${t.id}`, "Unblock ↗", (_e, cx) => this.unblock(t, cx))))
         .when(canStart && !ghost, (el) => el.child(tiny(`start-${t.id}`, "▶ Start", (_e, cx) => this.start(t, cx))))
         .when(starting, (el) => el.child(h_flex().items_center().gap(4).text_color(tm.muted)
