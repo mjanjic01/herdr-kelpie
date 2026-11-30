@@ -8,21 +8,46 @@ async function git(machine, cwd, args) {
   return { ok: r.code === 0, out: (r.stdout ?? "").trim(), err: (r.stderr || r.stdout || "").trim() };
 }
 // Each task worktree that is still on disk: { path, repo, branch, dirty }.
+// All tasks are checked at once.
 export async function worktreesOf(machine, mine) {
-  const out = [];
-  for (const t of mine) {
+  const found = await Promise.all(mine.map(async (t) => {
     const wt = t.worktree;
-    if (!wt?.path) continue;
+    if (!wt?.path) return null;
     const here = await exec("test", ["-d", wt.path], { on: machine }).then((r) => r.code === 0, () => false);
-    if (!here) continue;
+    if (!here) return null;
     let dirty = false;
     try { dirty = (await git(machine, wt.path, ["--no-optional-locks", "status", "--porcelain"])).out !== ""; } catch {}
-    out.push({ path: wt.path, repo: wt.repo ?? null, branch: wt.branch ?? null, dirty });
-  }
-  return out;
+    return { path: wt.path, repo: wt.repo ?? null, branch: wt.branch ?? null, dirty };
+  }));
+  return found.filter(Boolean);
 }
+
+// The fast way: rename the worktree aside (instant on one disk), let git forget
+// it, and delete the files in a detached process that outlives this exec.
+// A worktree with node_modules takes seconds to delete; the rename does not.
+// Exit 10: it could not be moved aside, so nothing changed.
+const FAST = `
+P=$1; R=$2
+[ -d "$P" ] || exit 0
+[ -n "$R" ] && [ -d "$R" ] || R=$(git -C "$P" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+git -C "$R" worktree unlock "$P" >/dev/null 2>&1
+T="$(dirname "$P")/.board-trash-$(basename "$P")-$$"
+mv "$P" "$T" 2>/dev/null || exit 10
+git -C "$R" worktree prune >/dev/null 2>&1
+if command -v perl >/dev/null 2>&1; then
+  perl -e 'use POSIX qw(setsid); exit if fork; setsid(); exit if fork; open STDIN,"</dev/null"; open STDOUT,">/dev/null"; open STDERR,">&STDOUT"; exec("rm","-rf",$ARGV[0])' "$T"
+else
+  rm -rf "$T"
+fi
+`;
+
 // Removes one worktree, changes and locks included. Returns an error or null.
 export async function dropWorktree(machine, wt) {
+  try {
+    const r = await exec("sh", ["-c", FAST, "sh", wt.path, wt.repo ?? ""], { on: machine, timeout: 120000 });
+    if (r.code === 0) return null;
+  } catch {}
+  // The slow way, when it could not be moved aside.
   let last = null;
   for (const cwd of [wt.repo, wt.path].filter(Boolean)) {
     let r;

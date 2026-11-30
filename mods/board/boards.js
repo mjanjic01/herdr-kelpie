@@ -88,13 +88,17 @@ export class BoardsView extends View {
       cx.notify();
       cx.spawn(async (cx) => {
         // The worktrees first: once the tasks are gone, so are their paths.
+        // All at once: each one is a quick rename, its files go in the background.
         const failed = [];
-        for (const [i, w] of wts.entries()) {
-          this.progress = `Removing worktree ${i + 1} of ${wts.length}…`;
-          cx.notify();
+        let done = 0;
+        this.progress = `Removing ${wts.length} worktree${wts.length === 1 ? "" : "s"}…`;
+        cx.notify();
+        await Promise.all(wts.map(async (w) => {
           const err = await dropWorktree(machine, w);
           if (err) failed.push(`${base(w.path)}: ${err}`);
-        }
+          this.progress = `Removed ${++done} of ${wts.length} worktrees…`;
+          cx.notify();
+        }));
         this.progress = null;
         if (failed.length) {
           this.error = `The board stays: ${failed.length} worktree${failed.length === 1 ? "" : "s"} could not be removed. ${failed.join(" · ")}`;
