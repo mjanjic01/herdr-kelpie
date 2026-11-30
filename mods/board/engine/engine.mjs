@@ -160,6 +160,8 @@ const runOf = (program) => settings.programs?.[program]?.run ?? [program];
 //     value on standard input (`hc exec -i ... --secret set <account>`).
 export const SECRET_SERVICE = "herdr-board";
 export const SECRET_NAME = /^[A-Z_][A-Z0-9_]{0,63}$/;
+// Set in the agent's shell when a secret is missing or unreadable: why, never a value.
+export const SECRET_PROBLEM = "BOARD_SECRETS_PROBLEM";
 const ACCOUNT = /^[A-Za-z0-9_-]{1,64}\/[A-Za-z0-9_-]{1,64}\/[A-Z_][A-Z0-9_]{0,63}$/;
 export const secretAccount = (teamId, memberId, name) => `${teamId}/${memberId}/${name}`;
 // macOS caps socket paths near 104 bytes: a long home gets a short one in ~/.herdr/run.
@@ -198,10 +200,29 @@ export function decodePassword(stderr) {
 export const securityLine = (account, value) =>
   `add-generic-password -U -s ${SECRET_SERVICE} -a "${account}" -w "${String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"\n`;
 const checkAccount = (a) => { if (!ACCOUNT.test(String(a ?? ""))) throw new Error("Bad secret account."); return String(a); };
+// Why `security find-generic-password` gave no value: null when the item is
+// not there (exit 44, errSecItemNotFound), else a sentence for the person.
+// `security` exits with the low byte of the OSStatus.
+export function keychainError(code, stderr) {
+  if (code === 44) return null;
+  if (code === 24) return "macOS refused the Keychain read because this Mac is in dark wake (asleep with the lid closed). Open the lid or sign in over Screen Sharing, then restart the run.";
+  if (code === 36 || code === 152) return `The login Keychain is locked (${code === 36 ? "User interaction is not allowed" : "Unable to obtain authorization"}). Sign in at this Mac or over Screen Sharing, then restart the run.`;
+  const why = String(stderr ?? "").split("\n").filter((l) => l.trim() && !l.startsWith("password:")).pop()?.trim();
+  return `The Keychain refused the read (security exit ${code}${why ? `: ${why}` : ""}).`;
+}
+// { value } when it is there, { missing: true } when it is not set, { error } when it cannot be read.
 async function secretGet(account) {
-  if (PF.LINUX) return PF.secretGet(SECRET_SERVICE, checkAccount(account)); // Linux: secret-tool
+  if (PF.LINUX) { // Linux: secret-tool, which does not say why a lookup failed
+    const v = await PF.secretGet(SECRET_SERVICE, checkAccount(account));
+    return v == null ? { missing: true } : { value: v };
+  }
   const r = await security(["find-generic-password", "-s", SECRET_SERVICE, "-a", checkAccount(account), "-g"]);
-  return r.code === 0 ? decodePassword(r.err) : null;
+  if (r.code === 0) {
+    const v = decodePassword(r.err);
+    return v == null ? { error: "The Keychain answered, but its value could not be decoded." } : { value: v };
+  }
+  const error = keychainError(r.code, r.err);
+  return error ? { error } : { missing: true };
 }
 async function secretHas(account) {
   if (PF.LINUX) return PF.secretHas(SECRET_SERVICE, checkAccount(account)); // Linux: secret-tool
@@ -229,25 +250,26 @@ function dropSecrets(teamId, before, after) {
   }
 }
 
-const tokens = new Map(); // one-time: token -> { accounts: { NAME: account }, until }
-function secretToken(teamId, m) {
+const tokens = new Map(); // one-time: token -> { accounts: { NAME: account }, until, task, member }
+function secretToken(teamId, m, taskId = null) {
   const names = (m.secrets ?? []).filter((n) => SECRET_NAME.test(n));
   if (!names.length || !teamId) return null;
   const now = Date.now();
   for (const [k, v] of tokens) if (v.until < now) tokens.delete(k);
   const token = crypto.randomBytes(24).toString("hex");
-  tokens.set(token, { accounts: Object.fromEntries(names.map((n) => [n, secretAccount(teamId, m.id, n)])), until: now + 120000 });
+  tokens.set(token, { accounts: Object.fromEntries(names.map((n) => [n, secretAccount(teamId, m.id, n)])), until: now + 120000, task: taskId, member: m.id });
   return { token, names };
 }
 const q1 = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 // Shell code that exports the member's secrets before the agent starts, and
 // what clears them from the shell that stays after it.
 function secretShell(t, m) {
-  const tk = secretToken(boardOf(t)?.team, m);
+  const tk = secretToken(boardOf(t)?.team, m, t.id);
   if (!tk) return { pre: "", after: "" };
   const cmd = [process.execPath, ENGINE_FILE, "--home", HOME, "--secret", "get", tk.token].map(q1).join(" ");
-  if (FISH) return { pre: `eval (${cmd} | string collect); `, after: `set -e ${tk.names.join(" ")}; ` };
-  return { pre: `eval "$(${cmd})"; `, after: `unset ${tk.names.join(" ")}; ` };
+  const names = [...tk.names, SECRET_PROBLEM].join(" ");
+  if (FISH) return { pre: `eval (${cmd} | string collect); `, after: `set -e ${names}; ` };
+  return { pre: `eval "$(${cmd})"; `, after: `unset ${names}; ` };
 }
 
 const SECRET_OPS = {
@@ -255,12 +277,19 @@ const SECRET_OPS = {
     const tk = tokens.get(String(req.token ?? ""));
     tokens.delete(String(req.token ?? ""));
     if (!tk || tk.until < Date.now()) throw new Error("This start's secrets expired. Restart the run.");
-    const env = {}; const missing = [];
+    const env = {}; const missing = []; const errors = {};
     for (const [name, account] of Object.entries(tk.accounts)) {
-      const v = await secretGet(account);
-      if (v == null) missing.push(name); else env[name] = v;
+      const r = await secretGet(account).catch((e) => ({ error: String(e?.message ?? e) }));
+      if (r.error) errors[name] = r.error; else if (r.missing) missing.push(name); else env[name] = r.value;
     }
-    return { env, missing };
+    // The agent's terminal hides what this prints, so the reason also goes to
+    // the log and the task's history, where the person sees it.
+    const lines = [...missing.map((n) => `Secret ${n} is not set on this machine.`), ...Object.entries(errors).map(([n, e]) => `Secret ${n} could not be read: ${e}`)];
+    if (lines.length) {
+      log("secrets:", tk.task ?? "-", lines.join(" "));
+      if (tk.task && tasks.some((t) => t.id === tk.task)) updateTask(tk.task, (cur) => ({ ...cur, updated: Date.now(), history: lines.reduce((h, l) => [...h, { at: Date.now(), member: tk.member ?? null, text: l }], cur.history ?? []) }));
+    }
+    return { env, missing, errors };
   },
   async status(req) {
     const set = {};
@@ -310,14 +339,19 @@ async function secretClient() {
     c.on("error", (e) => resolve({ error: `The board engine is not running: ${e.message}` }));
     c.write(JSON.stringify(req) + "\n");
   });
-  if (res.error) { console.error(`herdr board: ${res.error}`); process.exit(1); }
+  const fish = FISH;
+  const exp = (k, v) => process.stdout.write(fish ? `set -gx ${k} '${String(v).replace(/\\/g, "\\\\").replace(/'/g, "\\'")}';\n` : `export ${k}=${q1(v)};\n`);
+  if (res.error) {
+    console.error(`herdr board: ${res.error}`);
+    // The shell evals what this prints: the agent learns why it has no secrets.
+    if (op === "get") exp(SECRET_PROBLEM, res.error);
+    process.exit(1);
+  }
   if (op === "get") {
-    const fish = FISH;
-    for (const [k, v] of Object.entries(res.env ?? {})) {
-      if (!SECRET_NAME.test(k)) continue;
-      process.stdout.write(fish ? `set -gx ${k} '${String(v).replace(/\\/g, "\\\\").replace(/'/g, "\\'")}';\n` : `export ${k}=${q1(v)};\n`);
-    }
-    for (const k of res.missing ?? []) console.error(`herdr board: secret ${k} is not set on this machine.`);
+    for (const [k, v] of Object.entries(res.env ?? {})) if (SECRET_NAME.test(k)) exp(k, v);
+    const problems = [...(res.missing ?? []).map((k) => `${k}: not set on this machine.`), ...Object.entries(res.errors ?? {}).map(([k, e]) => `${k}: ${e}`)];
+    for (const p of problems) console.error(`herdr board: secret ${p}`);
+    if (problems.length) exp(SECRET_PROBLEM, problems.join(" "));
   } else process.stdout.write(JSON.stringify(res) + "\n");
 }
 
@@ -833,7 +867,7 @@ function composeBrief(t, m, dir, folder, result) {
   }
   const secretNames = (m.secrets ?? []).filter((n) => SECRET_NAME.test(n));
   if (secretNames.length) {
-    lines.push("# Secrets", "", `You have these secrets as environment variables: ${secretNames.map((n) => `\`$${n}\``).join(", ")}. Use them only as variables in commands, for example \`curl -H "Authorization: Bearer $${secretNames[0]}" ...\`. Never print, echo or log their values, and never write them into files, commits, notes, results or messages. If one is empty, it is not set on this machine: report blocked and ask the person.`, "");
+    lines.push("# Secrets", "", `You have these secrets as environment variables: ${secretNames.map((n) => `\`$${n}\``).join(", ")}. Use them only as variables in commands, for example \`curl -H "Authorization: Bearer $${secretNames[0]}" ...\`. Never print, echo or log their values, and never write them into files, commits, notes, results or messages. If one is empty, \`$${SECRET_PROBLEM}\` says why (it holds no secret values): report blocked, quote that reason in your summary, and ask the person to fix it. Do not guess that a secret is missing when the reason says otherwise.`, "");
   }
   lines.push(`Repository or folder to work in: ${folder ?? "(the folder this terminal starts in)"}`);
   if (t.worktree?.path) {

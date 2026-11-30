@@ -109,6 +109,17 @@ test("Keychain values decode: quoted, hex and empty", () => {
   assert.equal(decodePassword("security: not found"), null);
 });
 
+import { keychainError } from "./engine.mjs";
+
+test("a failed Keychain read names why: dark wake, locked, other; not found is missing", () => {
+  assert.equal(keychainError(44, "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain."), null);
+  assert.match(keychainError(24, ""), /dark wake/);
+  assert.match(keychainError(36, "User interaction is not allowed."), /locked/);
+  assert.match(keychainError(152, "Unable to obtain authorization for this operation."), /locked \(Unable to obtain authorization\)/);
+  assert.equal(keychainError(51, "security: something broke\n"), "The Keychain refused the read (security exit 51: security: something broke).");
+  assert.doesNotMatch(keychainError(9, 'password: "leak"\n'), /leak/);
+});
+
 test("a security -i line escapes quotes and backslashes", () => {
   assert.equal(securityLine("tm/m1/A", 'x"y\\z'), 'add-generic-password -U -s herdr-board -a "tm/m1/A" -w "x\\"y\\\\z"\n');
 });
