@@ -541,8 +541,9 @@ export const COLUMNS = [
 const DEFAULT_SETTINGS = { autopilot: true, maxRuns: 20, openTabs: false, programs: {}, niceness: 10, heavySlots: 1, gatePressure: 2, gateSwap: 0, gateLoad: 1.5, cleanupDone: 30 };
 
 // The run limit counts finished runs only: a run that ended with a hand-off or
-// a result. A stopped, failed or restarted run is not a loop.
-export const countedRuns = (t) => (t?.runs ?? []).filter((r) => r.result).length;
+// a result. A stopped, failed or restarted run is not a loop. A start by hand
+// over the limit sets runBase, so the count starts again from there.
+export const countedRuns = (t) => Math.max(0, (t?.runs ?? []).filter((r) => r.result).length - (t?.runBase ?? 0));
 // A loop: the same two members handed the task back and forth LOOP times in a
 // row (three full rounds). Two planned review rounds take four hand-offs.
 export const LOOP = 6;
@@ -1013,7 +1014,7 @@ function depsWatch() {
   }
 }
 
-async function launch(t, memberId, { queued = false } = {}) {
+async function launch(t, memberId, { queued = false, byHand = false } = {}) {
   const deps = depsText(blockedBy(t, tasks));
   if (deps) throw Object.assign(new Error(deps), { wait: true, deps: true });
   if (queued && startGate()) throw Object.assign(new Error(startGate()), { wait: true, limit: true });
@@ -1022,7 +1023,13 @@ async function launch(t, memberId, { queued = false } = {}) {
   const m = member(memberId ?? t.assignee, t);
   if (!m) throw new Error(t.assignee ? "Its assignee is not in this board's team: assign someone." : "Assign a team member first.");
   if (activeRun(t)) throw new Error(`${member(activeRun(t).member, t)?.name ?? "Someone"} is already on it.`);
-  if (countedRuns(t) >= settings.maxRuns) throw new Error(`${settings.maxRuns} finished runs already: raise the run limit in the board's menu, or restart the task.`);
+  if (countedRuns(t) >= settings.maxRuns) {
+    // Hand-offs stop at the limit; a person starting the task gives it a new budget.
+    if (!byHand) throw new Error(`${settings.maxRuns} finished runs already: start it again by hand for ${settings.maxRuns} more, or raise the run limit in the board's menu.`);
+    const base = (t.runs ?? []).filter((r) => r.result).length;
+    updateTask(t.id, (cur) => ({ ...cur, runBase: base, history: hist(cur, `Started by hand after ${settings.maxRuns} finished runs: the run limit counts again from here`) }));
+    t = task(t.id);
+  }
   const space = spaceOfBoard(b.id, t.space);
   const folder = b.folder;
   if (!fs.existsSync(folder)) throw new Error(`The board's folder ${folder} is gone.`);
@@ -1912,7 +1919,7 @@ async function startIfAsked(id) {
     updateTask(t.id, { column: "todo" });
     return { started: false, warning: "No open Herdr space shows this board, so nobody started and it went to To do. Open a space on its folder, then move it to doing." };
   }
-  await launch(t);
+  await launch(t, null, { byHand: true });
   return { started: true };
 }
 
@@ -2056,7 +2063,7 @@ const OPS = {
   async start(req) {
     const t = own(req.id);
     if (req.restart) { const r = activeRun(t); if (r) endRun(t.id, r.id, "stopped"); }
-    const e = await launch(task(t.id), req.member ?? null);
+    const e = await launch(task(t.id), req.member ?? null, { byHand: true });
     const busy = loadWait();
     if (busy) updateTask(t.id, (cur) => ({ ...cur, history: hist(cur, `Started by hand while ${MACHINE ?? os.hostname()} is busy (${loadGate.detail})`) }));
     return { id: t.id, terminal: e.terminal, ...(busy ? { warning: `${MACHINE ?? "This machine"} is busy (${loadGate.detail}).` } : {}) };

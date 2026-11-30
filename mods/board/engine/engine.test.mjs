@@ -81,6 +81,8 @@ const off = (from, to) => ({ member: from, result: { action: "handoff", to } });
 
 test("stopped runs do not count toward the run limit", () => {
   assert.equal(countedRuns({ runs: [{ member: "a", exit: "stopped" }, off("a", "b"), { member: "b" }] }), 1);
+  assert.equal(countedRuns({ runBase: 1, runs: [off("a", "b"), off("b", "a"), { member: "a" }] }), 1);
+  assert.equal(countedRuns({ runBase: 5, runs: [off("a", "b")] }), 0);
 });
 
 test("two grill rounds are not a loop", () => {
