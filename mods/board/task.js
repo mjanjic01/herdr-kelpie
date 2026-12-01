@@ -396,7 +396,9 @@ export class TaskView extends View {
     const status = active ? runStatus(active) : null;
     const space = spaces().find((s) => s.id === t.space);
     const col = column(t.column);
-    const prog = knownNow().find((p) => p.key === m?.program);
+    // The program the run uses (a fallback at a usage limit), else the member's first choice.
+    const prog = knownNow().find((p) => p.key === (active?.program ?? m?.program));
+    const model = active?.program && active.program !== m?.program ? active.model : m?.model;
     const hist = [...(t.history ?? [])].reverse();
     const blockedNow = status === "blocked" || (active && t.attention);
     const canStart = Boolean(m) && !active && !depsOpen(t).length;
@@ -454,13 +456,13 @@ export class TaskView extends View {
         .child(h_flex().items_center().gap(5).px(7).py(2).rounded(5).bg(tm.raised).text_color(tm.muted).child(col.name))
         .child(memberChip(m))
         .when(Boolean(prog), (el) => el.child(h_flex().items_center().gap(4).text_color(tm.dim).child(programIcon(prog, 12)).child(prog.name)))
-        .when(Boolean(m?.model), (el) => el.child(div().text_color(tm.dim).child(m.model)))
+        .when(Boolean(model), (el) => el.child(div().text_color(tm.dim).child(model)))
         .child(div().flex_1())
         .child(this.idChip(t))
         .when(Boolean(space), (el) => el.child(div().text_color(tm.dim).truncate().child(`${space.name}`))))
       .when(Boolean(this.error), (el) => el.child(div().mt(8).p(8).rounded(6).bg(tm.surface).text_size(12).text_color(tm.blocked).child(this.error)))
       .when(Boolean(t.attention), (el) => el.child(this.text.noteBox(t)))
-      .when(status === "limited", (el) => el.child(div().mt(8).p(8).rounded(6).bg(tm.surface).text_size(12).text_color(tm.muted).child(limitLine(runLimit(active), m?.name))))
+      .when(status === "limited", (el) => el.child(div().mt(8).p(8).rounded(6).bg(tm.surface).text_size(12).text_color(tm.muted).child(limitLine(runLimit(active), m?.name, prog?.name))))
       .when(Boolean(blockedNow && active), (el) => el.child(h_flex().mt(6).gap(6).items_center()
         .child(div().flex_1().child(field(this.answer, this.focusedField === "answer", { h: 30 })))
         .child(tiny("answer-go", "Send", (_e, cx) => this.sendAnswer(cx)))

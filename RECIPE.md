@@ -57,7 +57,7 @@ Kelpie is a software factory for coding agents in Herdr: a kanban board where te
 - **Machine window (860×700):** a machine picker, then:
   - "Last hour": three rows of 120 columns (30 s each, the max of the samples in it), drawn with divs: load per core with a red line at the gate's factor, memory pressure as green/amber/red bands (the theme's ansi2, ansi3 and blocked), and swap used with a line at the swap gate when set. Columns where the gate was closed are shaded red. The current value sits next to each row label, and -60m, -30m and now are under the rows.
   - "Now": "Gate open" or "Gate closed: load 22.9 on 11 cores since 13:47", each browser slot with the task holding it (a click opens the task) or "free", and the tasks waiting for the gate or a slot.
-  - "Settings for this machine": agent priority (0 to 19), browser slots, run limit, load gate (× cores, 0 off), memory pressure gate (Off, Warning, Critical) and swap gate (%, 0 off), saved with `set-settings`.
+  - "Settings for this machine": agent priority (0 to 19), browser slots, run limit, load gate (× cores, 0 off), memory pressure gate (Off, Warning, Critical), swap gate (%, 0 off), idle-session cleanup (min) and "Move at a usage limit (min)", saved with `set-settings`. "Now" also lists each program at its usage limit and until when.
 
 ## How it behaves
 
@@ -75,7 +75,7 @@ Kelpie is a software factory for coding agents in Herdr: a kanban board where te
 - **Capacity ("tasks at once"):** counts per board. A hand-off to a member without room waits, and the card says for which task.
 - **Pick up** (per board, off by default): members with room take To do tasks, oldest first. A task without an assignee goes to the first member. A task with a note is skipped until the person clears it.
 - **Worktrees** (per board, on by default): the first run of a task in a git repository gets its own worktree, at `~/.herdr/worktrees/<repo>/board-<slug>-<id>` on branch `board/<slug>-<id>`. The branch starts from `origin`'s default branch. Every member of that task works there. "Remove worktree" uses `git worktree remove`. If the worktree has changes, git refuses. A folder that is not a git repository runs one task at a time.
-- **Usage limits:** if a run hits a usage limit, the engine starts nothing on that machine until 5 minutes after the reset time. Waiting cards say so.
+- **Usage limits and fallback programs:** the engine finds a usage limit on a run's screen (Claude Code's "usage limit reached" lines, Codex's "You've hit your usage limit"). That program is then at its limit on that machine until 5 minutes after the reset time. A member can have a fallback program with its own model and arguments (Teams: the folded "At a usage limit" section). New starts use the member's first program that is not at its limit. A member whose programs are all at their limit waits, and its card says so. A run that stays at the limit for a minute moves to the fallback when the reset is further away than the machine's "Move at a usage limit" minutes (default 30); a Codex run, or one that stopped, moves at once. The engine writes `handover.<run>.md` in the task folder (last screen, `git status`, diff stat, the branch's commits, the end of the transcript), ends the run and starts the same member on the fallback with a "You take over from …" section in its brief. Only with Autopilot on.
 - **Stall checks:**
   - "X has not started" after 60 s without a status.
   - "X stopped without writing a result" after 30 s idle.

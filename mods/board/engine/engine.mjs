@@ -452,6 +452,159 @@ export function limitOf(state, msg, kind, screen) {
   const until = first(/continuing\s+automatically\s+at\s+([^·(…\n]+)/i) ?? first(/\b(?:resets|reset at)\s+([^·(…\n]+)/i);
   return { until, auto };
 }
+// Codex at a usage limit: it prints "You've hit your usage limit. … try again
+// at 3:05 PM." under its last turn and goes back to its prompt (it never
+// continues by itself). `screen` is the terminal's text, bottom last; only its
+// last lines count, so an older limit that Codex got past does not.
+const CODEX_LIMIT = /you[’']ve hit your usage limit/i;
+export function codexLimitOf(screen) {
+  const lines = String(screen ?? "").split("\n").filter((l) => l.trim()).slice(-LIMIT_LINES);
+  const at = lines.findLastIndex((l) => CODEX_LIMIT.test(l));
+  if (at < 0) return null;
+  // Codex answered something after the limit line: it is past it.
+  if (lines.slice(at + 1).some((l) => /^\s*[•●⏺]\s/.test(l))) return null;
+  const text = lines.slice(at).join(" ");
+  const until = /try again at\s+(.+?)(?:\.\s|\.$|$)/i.exec(text)?.[1]?.trim() ?? null;
+  return { until, auto: false };
+}
+
+// ---- programs per member: the first choice, then fallbacks ----
+//
+// A member runs `program` (with `model`, `args`); `fallbacks` lists other
+// programs, each with its own model and arguments, for when the ones before it
+// are at a usage limit. Every run records the program it runs.
+export const PROGRAM_NAMES = { claude: "Claude Code", codex: "Codex" };
+export const chainOf = (m) => [
+  { program: m?.program, model: m?.model ?? "", args: m?.args ?? [] },
+  ...(Array.isArray(m?.fallbacks) ? m.fallbacks : []).filter((f) => f?.program && f.program !== m?.program),
+];
+// The member as it runs with one entry of its chain.
+export const asMember = (m, entry) => ({ ...m, program: entry.program, model: entry.model ?? "", args: entry.args ?? [] });
+// The program a run runs: its own record, else (runs from before) its member's.
+export const runProgram = (r, m) => r?.program ?? m?.program ?? null;
+// A gate is open from `until` plus the margin on. gates: { <program>: { until, text } }.
+export const gated = (gates, program, now = Date.now(), margin = 5 * 60000) => {
+  const g = gates?.[program];
+  return g && now < g.until + margin ? g : null;
+};
+// The entry of the member's chain to start now: the first one whose program is
+// not at a usage limit. { entry, index } or, when every one is, { wait } with
+// the soonest reset.
+export function pickProgram(m, gates, now = Date.now()) {
+  const chain = chainOf(m);
+  for (let i = 0; i < chain.length; i++) if (!gated(gates, chain[i].program, now)) return { entry: chain[i], index: i };
+  const soonest = chain.map((e) => gated(gates, e.program, now)).sort((a, b) => a.until - b.until)[0];
+  return { wait: `Waits for the usage limit to reset at ${soonest?.text ?? "the reset"}` };
+}
+// A run at a usage limit moves to the member's next free program when the reset
+// is more than `minutes` away (or unknown). Codex never continues by itself, so
+// a Codex run, and any run that stopped at the limit, moves at once. Returns the
+// entry to move to, or null.
+export function switchTarget(m, r, gates, untilMs, minutes, now = Date.now()) {
+  const from = runProgram(r, m);
+  if (!r?.limit || !from) return null;
+  // A run that stopped (Codex always does) does not go on by itself after the reset either.
+  const far = from === "codex" || !r.limit.auto || untilMs == null || untilMs - now > Math.max(0, Number(minutes) || 0) * 60000;
+  if (!far) return null;
+  return chainOf(m).find((e) => e.program !== from && !gated(gates, e.program, now)) ?? null;
+}
+// A reset time as the programs print it: "10pm", "10:30pm", "3:05 PM",
+// "Dec 2nd, 2026 3:05 PM". ms, or null.
+export function resetAt(text, seen = Date.now()) {
+  const s = String(text ?? "").replace(/\s*\([^)]*\)\s*$/, "").trim();
+  let m = /^\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*$/i.exec(s);
+  if (!m) {
+    // With a date: let Date read it without the ordinal ("2nd" -> "2").
+    const d = /[a-z]{3}/i.test(s) ? Date.parse(s.replace(/(\d)(st|nd|rd|th)\b/gi, "$1")) : NaN;
+    if (Number.isFinite(d)) return d;
+    m = /^\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i.exec(s);
+    if (!m) return null;
+  }
+  let h = Number(m[1]) % 12;
+  if ((m[3] ?? "").toLowerCase() === "pm") h += 12;
+  if (!m[3] && Number(m[1]) === 12) h = 12;
+  if (!m[3] && Number(m[1]) < 12 && Number(m[1]) !== 0) h = Number(m[1]);
+  const d = new Date(seen);
+  d.setHours(h, Number(m[2] ?? 0), 0, 0);
+  // A reset earlier than an hour before it was seen is tomorrow's.
+  if (d.getTime() < seen - 3600000) d.setDate(d.getDate() + 1);
+  return d.getTime();
+}
+
+// ---- a session's transcript, for the member who takes over ----
+//
+// Claude Code keeps a session in <config>/projects/<cwd, non-alphanumerics as
+// "-">/<id>.jsonl; Codex in <CODEX_HOME>/sessions/YYYY/MM/DD/rollout-*.jsonl,
+// whose first line (session_meta) names its cwd. Both: one JSON object a line.
+export const claudeProjectDir = (cwd, home = os.homedir()) => path.join(process.env.CLAUDE_CONFIG_DIR ?? path.join(home, ".claude"), "projects", String(cwd).replace(/[^A-Za-z0-9]/g, "-"));
+export function findTranscript(program, cwd, since, home = os.homedir()) {
+  const after = since - 10000;
+  const pick = (files) => files.filter((f) => f.born >= after && f.mtime >= after).sort((a, b) => a.born - b.born)[0]?.file ?? null;
+  const stat = (file) => { try { const s = fs.statSync(file); return { file, born: s.birthtimeMs || s.ctimeMs, mtime: s.mtimeMs }; } catch { return null; } };
+  if (program === "claude") {
+    const dir = claudeProjectDir(cwd, home);
+    let names = [];
+    try { names = fs.readdirSync(dir).filter((n) => n.endsWith(".jsonl")); } catch { return null; }
+    return pick(names.map((n) => stat(path.join(dir, n))).filter(Boolean));
+  }
+  if (program === "codex") {
+    const root = path.join(process.env.CODEX_HOME ?? path.join(home, ".codex"), "sessions");
+    const days = new Set();
+    for (let t = since - 86400000; t <= Date.now() + 86400000; t += 86400000) {
+      const d = new Date(t);
+      days.add(path.join(root, String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")));
+    }
+    const files = [];
+    for (const dir of days) {
+      let names = [];
+      try { names = fs.readdirSync(dir).filter((n) => n.startsWith("rollout-") && n.endsWith(".jsonl")); } catch { continue; }
+      for (const n of names) {
+        const f = stat(path.join(dir, n));
+        if (!f || f.born < after) continue;
+        try {
+          const fd = fs.openSync(f.file, "r");
+          const buf = Buffer.alloc(16384);
+          const len = fs.readSync(fd, buf, 0, buf.length, 0);
+          fs.closeSync(fd);
+          const meta = JSON.parse(buf.subarray(0, len).toString("utf8").split("\n")[0]);
+          if (meta?.payload?.cwd === cwd) files.push(f);
+        } catch {}
+      }
+    }
+    return pick(files);
+  }
+  return null;
+}
+// The end of a transcript as plain text: the last `max` messages and tool
+// calls, each cut short, at most `cap` characters in all.
+export function transcriptTail(text, max = 40, cap = 20000) {
+  const cut = (s, n) => { s = String(s ?? "").trim(); return s.length > n ? `${s.slice(0, n)} …` : s; };
+  const out = [];
+  for (const line of String(text).split("\n")) {
+    let o; try { o = JSON.parse(line); } catch { continue; }
+    // Claude Code
+    if ((o.type === "user" || o.type === "assistant") && o.message) {
+      const c = o.message.content;
+      for (const part of typeof c === "string" ? [{ type: "text", text: c }] : Array.isArray(c) ? c : []) {
+        if (part.type === "text" && part.text?.trim()) out.push(`${o.type === "user" ? "User" : "Agent"}: ${cut(part.text, 1500)}`);
+        else if (part.type === "tool_use") out.push(`Agent ran ${part.name}: ${cut(JSON.stringify(part.input), 400)}`);
+        else if (part.type === "tool_result") out.push(`Result: ${cut(typeof part.content === "string" ? part.content : (part.content ?? []).map((x) => x.text ?? "").join(" "), 400)}`);
+      }
+    }
+    // Codex
+    if (o.type === "response_item" && o.payload) {
+      const p = o.payload;
+      if (p.type === "message" && (p.role === "user" || p.role === "assistant")) {
+        const t = (p.content ?? []).map((x) => x.text ?? "").join("\n");
+        if (t.trim() && !/^\s*(# AGENTS\.md|<environment_context|<user_instructions)/.test(t)) out.push(`${p.role === "user" ? "User" : "Agent"}: ${cut(t, 1500)}`);
+      } else if (p.type === "function_call" || p.type === "custom_tool_call") out.push(`Agent ran ${p.name}: ${cut(p.arguments ?? p.input, 400)}`);
+      else if (p.type === "function_call_output" || p.type === "custom_tool_call_output") out.push(`Result: ${cut(typeof p.output === "string" ? p.output : JSON.stringify(p.output), 400)}`);
+    }
+  }
+  let tail = out.slice(-max);
+  while (tail.length > 1 && tail.join("\n\n").length > cap) tail = tail.slice(1);
+  return tail.join("\n\n");
+}
 function termsOf(node) {
   if (!node) return [];
   if (node.content?.terminal) return [node.content.terminal];
@@ -538,7 +691,7 @@ export const COLUMNS = [
 // suites at once on this machine (board-heavy). gate*: the load gate's limits.
 // gateSwap is off (0) by default: macOS grows swap on demand and keeps it, so a
 // high used share is normal; memory pressure is the kernel's own verdict.
-const DEFAULT_SETTINGS = { autopilot: true, maxRuns: 20, openTabs: false, programs: {}, niceness: 10, heavySlots: 1, gatePressure: 2, gateSwap: 0, gateLoad: 1.5, cleanupDone: 30 };
+const DEFAULT_SETTINGS = { autopilot: true, maxRuns: 20, openTabs: false, programs: {}, niceness: 10, heavySlots: 1, gatePressure: 2, gateSwap: 0, gateLoad: 1.5, cleanupDone: 30, limitSwitch: 30 };
 
 // The run limit counts finished runs only: a run that ended with a hand-off or
 // a result. A stopped, failed or restarted run is not a loop. A start by hand
@@ -612,7 +765,8 @@ function load() {
   const st = readJson(P("state.json"), {});
   events = st.events ?? [];
   applied = st.applied ?? [];
-  limitGate = st.limitGate ?? null;
+  // An engine from before per-program gates kept one: it was Claude's.
+  limitGates = st.limitGates ?? (st.limitGate ? { claude: st.limitGate } : {});
   // A closed load gate stays closed across a restart, until two calm checks.
   loadGate = st.loadGate ? { ...st.loadGate, calm: 0 } : null;
   // An engine from before pins: the spaces that showed a board then keep it.
@@ -850,7 +1004,7 @@ export function handoffTargets(m, members) {
   if (p && p.id !== m.id && !out.includes(p)) out.push(p);
   return out;
 }
-function composeBrief(t, m, dir, folder, result) {
+function composeBrief(t, m, dir, folder, result, handover = null) {
   const can = handoffTargets(m, membersOf(t));
   const names = can.map((x) => `${x.name} (${x.role})`);
   const planner = plannerOf(membersOf(t));
@@ -875,6 +1029,14 @@ function composeBrief(t, m, dir, folder, result) {
     lines.push(`This is a git worktree of its own for this task, on branch \`${t.worktree.branch}\`${t.worktree.base ? `, made from \`${t.worktree.base}\`` : ""}. Other tasks run at the same time in other worktrees: work only here, and do not switch branches. It is a fresh checkout: install dependencies first if the build or tests need them. The main checkout is ${t.worktree.repo}; do not change files there.`);
   }
   lines.push(`Task workspace for notes, plans and results: ${dir}`, "");
+  if (handover) {
+    lines.push(`# You take over from ${progName(handover.from)}`, "");
+    lines.push(`You already worked on this part of the task in an earlier session that ran on ${progName(handover.from)}. That session stopped at ${progName(handover.from)}'s usage limit at ${handover.at}${handover.until ? ` (it resets at ${handover.until})` : ""}, before it wrote a result. The board started you on ${progName(m.program)} so the work goes on now. You do not have that session's memory.`, "");
+    // Claude Code asks before it reads outside its folders: only Codex gets the whole transcript's path here.
+    lines.push(`1. Read ${handover.file} first. It has the earlier session's last screen, the state of the worktree, and the end of its conversation${handover.transcript && m.program === "codex" ? ` (the whole transcript is ${handover.transcript}, if you need more)` : ""}.`);
+    lines.push("2. Before you change anything, look for half-done work: run `git status` and `git diff`, and finish or undo edits that stop in the middle. Check for dev servers, watchers or test runs that the earlier session left running (`ps`), and stop only those.");
+    lines.push("3. Then go on with your part as this brief says. Do not redo what is already done and committed.", "");
+  }
   const bs = boardSet(t);
   if (String(bs.envNotes ?? "").trim()) lines.push("# This machine and its other agents", "", String(bs.envNotes).trim(), "");
   if (String(bs.standing ?? "").trim()) lines.push("# Decisions the person already made", "", "Do not ask the person about these again; follow them.", "", String(bs.standing).trim(), "");
@@ -892,7 +1054,7 @@ function composeBrief(t, m, dir, folder, result) {
   lines.push('- "blocked": you need the person. Put your question in "summary" and wait in this terminal for their answer; after it, continue and write the same file again.');
   lines.push("");
   lines.push(`Write longer notes (plans, findings) as markdown files in ${dir} and name them in "summary". Do not start other agents. Stay in this terminal after writing the result: the person may ask you follow-up questions here. After a hand-off, the board closes this session once it is idle for 15 minutes.`);
-  lines.push("", "If you hit a usage limit, stop and wait for it to reset; do not hand off unfinished work. A check that runs for a long time may run in the background: wait for it and read its result before you hand off.");
+  lines.push("", "If you hit a usage limit, stop there and do not hand off unfinished work: the board either waits for the reset or moves your part to another program. A check that runs for a long time may run in the background: wait for it and read its result before you hand off.");
   return lines.join("\n") + "\n";
 }
 const kickoff = (m, dir, result) =>
@@ -1014,16 +1176,22 @@ function depsWatch() {
   }
 }
 
-async function launch(t, memberId, { queued = false, byHand = false } = {}) {
+// entry: the program to run (one of the member's chain), for a move to another
+// program at a usage limit; else the first one not at a limit (a start by hand
+// takes the first choice when every one is). handover: what the member's run
+// on the other program left (see takeOver()).
+async function launch(t, memberId, { queued = false, byHand = false, entry = null, handover = null } = {}) {
   const deps = depsText(blockedBy(t, tasks));
   if (deps) throw Object.assign(new Error(deps), { wait: true, deps: true });
-  if (queued && startGate()) throw Object.assign(new Error(startGate()), { wait: true, limit: true });
   const b = boardOf(t);
   if (!b) throw new Error("The task has no board.");
-  const m = member(memberId ?? t.assignee, t);
-  if (!m) throw new Error(t.assignee ? "Its assignee is not in this board's team: assign someone." : "Assign a team member first.");
+  const m0 = member(memberId ?? t.assignee, t);
+  if (!m0) throw new Error(t.assignee ? "Its assignee is not in this board's team: assign someone." : "Assign a team member first.");
+  if (queued && startGate(m0)) throw Object.assign(new Error(startGate(m0)), { wait: true, limit: true });
+  const pick = entry ? { entry, index: chainOf(m0).findIndex((e) => e.program === entry.program) } : pickProgram(m0, limitGates);
+  const m = asMember(m0, pick.entry ?? chainOf(m0)[0]);
   if (activeRun(t)) throw new Error(`${member(activeRun(t).member, t)?.name ?? "Someone"} is already on it.`);
-  if (countedRuns(t) >= settings.maxRuns) {
+  if (!handover && countedRuns(t) >= settings.maxRuns) {
     // Hand-offs stop at the limit; a person starting the task gives it a new budget.
     if (!byHand) throw new Error(`${settings.maxRuns} finished runs already: start it again by hand for ${settings.maxRuns} more, or raise the run limit in the board's menu.`);
     const base = (t.runs ?? []).filter((r) => r.result).length;
@@ -1048,7 +1216,7 @@ async function launch(t, memberId, { queued = false, byHand = false } = {}) {
   const argv = await argvFor(m, dir);
   // --add-dir takes several folders: "--" ends them, or the first message counts as one.
   const claude = argv.includes("--add-dir");
-  writeAtomic(path.join(dir, "brief.md"), composeBrief({ ...t, worktree: wt ?? t.worktree }, m, dir, workIn, result));
+  writeAtomic(path.join(dir, "brief.md"), composeBrief({ ...t, worktree: wt ?? t.worktree }, m, dir, workIn, result, handover));
   const first = kickoff(m, dir, result);
   const name = `${t.title} · ${m.name}`;
   const labels = { "board.task": t.id, "board.run": runId, where: `${space?.name || path.basename(folder)} / ${name}` };
@@ -1081,15 +1249,19 @@ async function launch(t, memberId, { queued = false, byHand = false } = {}) {
   let out;
   try { out = JSON.parse(r.stdout.trim()); } catch { throw new Error((r.stderr || r.stdout || "hc did not answer").trim()); }
   if (r.code !== 0 || !out?.address) throw new Error((out?.error || r.stderr || "hc run failed").trim());
-  const entry = { id: runId, member: m.id, terminal: out.address, tab, space: space?.id ?? null, background: !tab, started: Date.now(), ended: null, result: null, exit: null, rootBranch, ...(setup ? { setup: "running" } : {}) };
+  const runEntry = { id: runId, member: m.id, program: m.program, model: m.model || null, terminal: out.address, tab, space: space?.id ?? null, background: !tab, started: Date.now(), ended: null, result: null, exit: null, rootBranch, ...(setup ? { setup: "running" } : {}), ...(handover ? { takesOver: handover.run } : {}) };
+  // Not the first choice: the history says which program and why.
+  const how = handover ? null
+    : pick.index > 0 ? `${m.name} (${m.role}) started on ${progName(m.program)}: ${progName(chainOf(m0)[0].program)} is at its usage limit until ${gated(limitGates, chainOf(m0)[0].program)?.text ?? "the reset"}`
+    : `${m.name} (${m.role}) started`;
   updateTask(t.id, (cur) => ({
     ...cur, assignee: m.id, column: "doing", attention: null, queued: false, updated: Date.now(),
     space: space?.id ?? cur.space ?? null, folder, dir, worktree: wt ? { path: wt.path, branch: wt.branch, base: wt.base, repo: wt.repo } : cur.worktree ?? null, wait: null,
-    runs: [...(cur.runs ?? []), entry],
-    history: hist(cur, `${m.name} (${m.role}) started`, m.id),
+    runs: [...(cur.runs ?? []), runEntry],
+    ...(how ? { history: hist(cur, how, m.id) } : {}),
   }));
-  log("started", m.name, "on", t.id, out.address);
-  return entry;
+  log("started", m.name, "on", t.id, out.address, m.program);
+  return runEntry;
 }
 
 function killRun(r) {
@@ -1168,8 +1340,9 @@ async function results() {
         event("warning", `${after.title}: a loop?`, `${a} and ${b} handed it back and forth ${LOOP} times.`);
       } else if (settings.autopilot && after.autopilot !== false && blockedBy(after, tasks).length) {
         updateTask(after.id, (cur) => ({ ...cur, queued: true, history: hist(cur, `${depsText(blockedBy(cur, tasks))} before ${done.to.name} starts`, done.to.id) }));
-      } else if (settings.autopilot && after.autopilot !== false && startGate()) {
-        updateTask(after.id, (cur) => ({ ...cur, queued: true, wait: startGate(), history: hist(cur, `${startGate()} before ${done.to.name} starts`, done.to.id) }));
+      } else if (settings.autopilot && after.autopilot !== false && startGate(done.to)) {
+        const why = startGate(done.to);
+        updateTask(after.id, (cur) => ({ ...cur, queued: true, wait: why, history: hist(cur, `${why} before ${done.to.name} starts`, done.to.id) }));
       } else if (settings.autopilot && after.autopilot !== false) {
         if (!hasRoom(done.to, after.board)) {
           const on = tasks.find((x) => x.board === after.board && activeRun(x)?.member === done.to.id);
@@ -1214,35 +1387,33 @@ const LIMIT_HOLD_MS = 5000;
 const LIMIT_REREAD_MS = 60000;
 export const holding = (r) => Boolean(r?.limitHold);
 
-// The machine at a usage limit: no new starts (hand-offs, pickups, waiting
-// starts) until its reset, plus a margin. Set from any run's limit; kept in
-// state.json across restarts. until: a time like "10pm" or "10:30pm".
+// A program at a usage limit: no new starts of it (hand-offs, pickups, waiting
+// starts) until its reset, plus a margin. A member with a fallback program
+// starts that one meanwhile; one without waits. Set from any run's limit; kept
+// in state.json across restarts. limitGates: { <program>: { until (ms), text, seen (ms) } }.
 const LIMIT_MARGIN_MS = 5 * 60000;
-let limitGate = null; // { until (ms), text, seen (ms) }
-export function resetAt(text, seen = Date.now()) {
-  const m = /^\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i.exec(String(text ?? ""));
-  if (!m) return null;
-  let h = Number(m[1]) % 12;
-  if ((m[3] ?? "").toLowerCase() === "pm") h += 12;
-  if (!m[3] && Number(m[1]) === 12) h = 12;
-  if (!m[3] && Number(m[1]) < 12 && Number(m[1]) !== 0) h = Number(m[1]);
-  const d = new Date(seen);
-  d.setHours(h, Number(m[2] ?? 0), 0, 0);
-  // A reset earlier than an hour before it was seen is tomorrow's.
-  if (d.getTime() < seen - 3600000) d.setDate(d.getDate() + 1);
-  return d.getTime();
-}
+let limitGates = {};
 function updateLimitGate() {
   const now = Date.now();
   for (const t of tasks) {
     const r = activeRun(t);
     if (!r?.limit) continue;
-    const until = resetAt(r.limit.until, now) ?? now + 3600000;
-    if (!limitGate || until > limitGate.until || limitGate.until < now) { limitGate = { until, text: r.limit.until ?? "the reset", seen: now }; dirty = true; }
+    const prog = runProgram(r, member(r.member, t));
+    if (!prog) continue;
+    const until = resetAt(r.limit.until, r.limit.seen ?? now) ?? (r.limit.seen ?? now) + 3600000;
+    const g = limitGates[prog];
+    if (!g || until > g.until || g.until < now) {
+      limitGates = { ...limitGates, [prog]: { until, text: r.limit.until ?? "the reset", seen: now } };
+      if (!g || g.until < now) log("usage limit:", prog, "until", r.limit.until ?? "unknown");
+      dirty = true;
+    }
   }
-  if (limitGate && now > limitGate.until + LIMIT_MARGIN_MS) { limitGate = null; dirty = true; }
+  for (const [p, g] of Object.entries(limitGates)) if (now > g.until + LIMIT_MARGIN_MS) { const { [p]: _, ...rest } = limitGates; limitGates = rest; log("usage limit over:", p); dirty = true; }
 }
-export const limitWait = () => (limitGate && Date.now() < limitGate.until + LIMIT_MARGIN_MS ? `Waits for the usage limit to reset at ${limitGate.text}` : null);
+// Why member `m` cannot start now for a usage limit (every program of its
+// chain is at one), or null.
+export const limitWait = (m) => (m ? pickProgram(m, limitGates).wait ?? null : null);
+const progName = (p) => settings.programs?.[p]?.name ?? PROGRAM_NAMES[p] ?? p;
 // ---- the load gate ----
 //
 // A machine that is out of memory or far over its cores gets no new starts
@@ -1299,7 +1470,7 @@ function writeMachine(n) {
     at: Date.now(), machine: MACHINE ?? os.hostname(), ncpu: n.ncpu,
     now: { load1: n.load1, pressure: n.pressure, swapUsed: n.swapUsed, swapTotal: n.swapTotal },
     settings: { niceness: settings.niceness, heavySlots: settings.heavySlots, gateLoad: settings.gateLoad, gatePressure: settings.gatePressure, gateSwap: settings.gateSwap, maxRuns: settings.maxRuns },
-    gate: loadGate, limitGate,
+    gate: loadGate, limitGates,
     slots: held.map((h) => ({ slot: h.slot, task: h.task, title: title(h.task), run: h.run, since: h.start ? h.start * (h.start < 1e12 ? 1000 : 1) : null })),
     waiting: [
       ...waiting.map((w) => ({ task: w.task, title: title(w.task), why: "slot" })),
@@ -1338,12 +1509,15 @@ async function checkLoad() {
 }
 export const loadWait = () => (loadGate ? `Waits: ${MACHINE ?? os.hostname()} is busy (${loadGate.why})` : null);
 // Why the engine starts nothing new right now (usage limit, then load), or null.
-const startGate = () => limitWait() ?? loadWait();
+const startGate = (m) => limitWait(m) ?? loadWait();
 const GATE_WAIT = /^Waits: .* is busy \(|^Waits for the usage limit/;
 // A gate that opened leaves no stale note on cards; a slot wait shows who holds the slot.
 function gateWaits() {
-  const g = startGate();
-  for (const t of tasks) if (t.wait && GATE_WAIT.test(t.wait) && t.wait !== g && !activeRun(t)) updateTask(t.id, (cur) => ({ ...cur, wait: g && cur.queued ? g : null }));
+  for (const t of tasks) {
+    if (!t.wait || !GATE_WAIT.test(t.wait) || activeRun(t)) continue;
+    const g = startGate(member(t.assignee, t));
+    if (t.wait !== g) updateTask(t.id, (cur) => ({ ...cur, wait: g && cur.queued ? g : null }));
+  }
 }
 
 // ---- browser slots (board-heavy) ----
@@ -1377,7 +1551,7 @@ function heavyWaits() {
   }
 }
 
-const LIMIT_FIELDS = ["limit", "limitKey", "limitHold", "limitReadAt", "limitSeen"];
+const LIMIT_FIELDS = ["limit", "limitKey", "limitKeyAt", "limitHold", "limitReadAt", "limitSeen"];
 async function limits() {
   if (!world.ok) return;
   const now = Date.now();
@@ -1386,10 +1560,32 @@ async function limits() {
     if (!r || !isLive(r)) continue;
     const k = term(r.terminal);
     const who = member(r.member, t0)?.name ?? "The agent";
+    const prog = runProgram(r, member(r.member, t0));
     const clear = { limitKey: null, limitHold: null, limitReadAt: null };
     let patch;
     let line = null;
-    if (k.status === "working") patch = { ...clear, limit: null };
+    if (prog === "codex") {
+      // Codex goes back to its prompt at a limit: read its screen once per status
+      // change, then again (the line can come after the status) every 5 s for
+      // half a minute and every minute after that, until it works again.
+      if (k.status === "working") patch = { ...clear, limit: null, limitKeyAt: null };
+      else {
+        const key = `${k.status}|${k.msg ?? ""}|${k.statusAt ?? ""}`;
+        const fresh = key !== r.limitKey;
+        const since = fresh ? now : (r.limitKeyAt ?? now);
+        const every = now - since < 30000 ? LIMIT_HOLD_MS : LIMIT_REREAD_MS;
+        if (!fresh && (r.limit || now - (r.limitReadAt ?? 0) < every)) continue;
+        let lim = r.limit ?? null;
+        try {
+          const got = await core.call("terminal.read", { terminal: r.terminal });
+          const found = codexLimitOf(got?.text ?? "");
+          lim = found ? { ...found, program: "codex", seen: r.limit?.seen ?? now } : null;
+        } catch (e) { log("limit read:", r.terminal, e?.message ?? e); }
+        if (lim && !r.limit) line = `${who} hit the Codex usage limit${lim.until ? ` (try again at ${lim.until})` : ""}`;
+        patch = { limit: lim, limitKey: key, limitKeyAt: since, limitHold: null, limitReadAt: now };
+      }
+    }
+    else if (k.status === "working") patch = { ...clear, limit: null };
     // Claude stopped at the limit (Escape, or no auto-continue).
     else if (k.status === "idle" || k.status === "done") patch = { ...clear, limit: r.limit ? { ...r.limit, auto: false } : null };
     else if (k.status !== "blocked" && k.status !== "error") patch = { ...clear, limit: null };
@@ -1417,7 +1613,8 @@ async function limits() {
       if (hold != null && (lim || now - hold >= LIMIT_HOLD_MS)) hold = null;
       // The same report without a new read: the message alone knows less than
       // the last classification, which may have seen the screen.
-      const limit = fresh || readOk ? (lim ?? (fresh ? null : (r.limit ?? null))) : (r.limit ?? lim);
+      const found = fresh || readOk ? (lim ?? (fresh ? null : (r.limit ?? null))) : (r.limit ?? lim);
+      const limit = found ? { ...found, program: prog ?? "claude", seen: r.limit?.seen ?? now } : null;
       let limitSeen = r.limitSeen ?? false;
       if (limit?.auto && !limitSeen) {
         limitSeen = true;
@@ -1436,12 +1633,93 @@ async function limits() {
   }
 }
 
+// ---- moving a run to another program at a usage limit ----
+//
+// A run whose program is at a usage limit, for longer than SWITCH_CONFIRM_MS
+// (a limit line that came and went is no limit), moves to its member's next
+// program that is free when the reset is more than settings.limitSwitch minutes
+// away (Codex: always). The board reads what the run leaves (its screen, the
+// worktree, its transcript) into handover.<run>.md, ends the run and starts the
+// same member on the other program with that file in its brief. Only with
+// Autopilot on, as any start the board makes by itself.
+const SWITCH_CONFIRM_MS = Number(process.env.BOARD_SWITCH_CONFIRM_MS ?? 60000); // tests set it lower
+const clip = (text, n) => { const l = String(text ?? "").split("\n"); return l.length > n ? [...l.slice(0, n), `… (${l.length - n} more lines)`].join("\n") : l.join("\n"); };
+async function takeOver(t, r, from, to) {
+  const dir = taskDir(t);
+  const cwd = workFolder(t);
+  let screen = "";
+  try { screen = (await core.call("terminal.read", { terminal: r.terminal }))?.text ?? ""; } catch (e) { log("handover read:", r.terminal, e?.message ?? e); }
+  screen = screen.split("\n").filter((l) => l.trim()).slice(-60).join("\n");
+  const git3 = async (argv) => (cwd ? (await git(cwd, argv)).out : "");
+  const status = await git3(["status", "--short"]);
+  const stat = await git3(["diff", "--stat", "HEAD"]);
+  const base = t.worktree?.base;
+  const commits = base ? await git3(["log", "--oneline", "-n", "20", `${base}..HEAD`]) : "";
+  let transcript = null;
+  let tail = "";
+  try {
+    transcript = cwd ? findTranscript(from, cwd, r.started) : null;
+    if (transcript) {
+      const size = fs.statSync(transcript).size;
+      const fd = fs.openSync(transcript, "r");
+      const len = Math.min(size, 4 * 1048576);
+      const buf = Buffer.alloc(len);
+      fs.readSync(fd, buf, 0, len, size - len);
+      fs.closeSync(fd);
+      tail = transcriptTail(buf.toString("utf8"));
+    }
+  } catch (e) { log("handover transcript:", e?.message ?? e); }
+  const at = when(r.limit?.seen ?? Date.now());
+  const fence = "````";
+  const md = [
+    `# Handover: ${progName(from)} to ${progName(to.program)}`, "",
+    `The run ${r.id} on ${progName(from)} stopped at its usage limit at ${at}${r.limit?.until ? ` (reset: ${r.limit.until})` : ""}. It wrote no result. The board ended it and started the same member on ${progName(to.program)}.`, "",
+    "## Its last screen", "", fence, screen || "(could not read it)", fence, "",
+    "## The worktree", "", `Folder: ${cwd ?? "(unknown)"}`, "",
+    "`git status --short`:", "", fence, clip(status, 80) || "(clean)", fence, "",
+    "`git diff --stat HEAD`:", "", fence, clip(stat, 60) || "(no changes)", fence, "",
+    ...(base ? [`Commits on the branch since \`${base}\`:`, "", fence, clip(commits, 20) || "(none)", fence, ""] : []),
+    "## The end of its conversation", "",
+    transcript ? `The whole transcript: ${transcript}` : "The board did not find its transcript.", "",
+    ...(tail ? [fence, tail, fence, ""] : []),
+  ].join("\n");
+  const file = path.join(dir, `handover.${r.id}.md`);
+  writeAtomic(file, md);
+  return { run: r.id, from, at, until: r.limit?.until ?? null, file, transcript };
+}
+async function switches() {
+  if (!settings.autopilot || !world.ok) return;
+  const now = Date.now();
+  for (const t0 of tasks) {
+    const r = activeRun(t0);
+    if (!r?.limit || !isLive(r) || holding(r) || (r.blocked && !r.blockAnswered) || t0.autopilot === false) continue;
+    if (now - (r.limit.seen ?? now) < SWITCH_CONFIRM_MS) continue;
+    const m = member(r.member, t0);
+    if (!m) continue;
+    const from = runProgram(r, m);
+    const to = switchTarget(m, r, limitGates, resetAt(r.limit.until, r.limit.seen ?? now), settings.limitSwitch ?? 30, now);
+    if (!to) continue;
+    let handover;
+    try { handover = await takeOver(t0, r, from, to); }
+    catch (e) { log("handover:", t0.id, e?.message ?? e); continue; }
+    endRun(t0.id, r.id, "limit-switch");
+    updateTask(t0.id, (cur) => ({ ...cur, history: hist(cur, `${m.name} hit the ${progName(from)} usage limit${r.limit.until ? ` (reset ${r.limit.until})` : ""} and goes on with ${progName(to.program)}`, m.id) }));
+    event("info", `${m.name} moved to ${progName(to.program)}`, `${t0.title}: ${progName(from)} is at its usage limit${r.limit.until ? ` until ${r.limit.until}` : ""}.`);
+    try { await launch(task(t0.id), m.id, { entry: to, handover }); }
+    catch (e) { updateTask(t0.id, { attention: `${m.name} stopped at the ${progName(from)} usage limit and could not go on with ${progName(to.program)}: ${e.message ?? e}. Press Start to try again.` }); }
+  }
+}
+
 // An agent that waits for the person in its terminal says so on its card,
 // until it works again; a background one also toasts once. One that stopped
 // at a usage limit says so instead.
 const WAITS = (who) => `${who} is waiting for you in its terminal (a question or a permission). Peek to answer.`;
 const STOPPED_HEAD = (who) => `${who} hit the usage limit and stopped.`;
-const STOPPED = (who, until) => `${STOPPED_HEAD(who)} Peek, then run /rate-limit-options so it continues by itself${until ? ` at ${until}` : ""}.`;
+// What the person can do depends on the program: Claude Code continues by
+// itself once re-armed; Codex needs a nudge after the reset.
+const STOPPED = (who, until, prog = "claude") => prog === "codex"
+  ? `${STOPPED_HEAD(who)} Codex continues after the reset${until ? ` (${until})` : ""} once you Nudge it. Give ${who} a fallback program in Teams to move on without waiting.`
+  : `${STOPPED_HEAD(who)} Peek, then run /rate-limit-options so it continues by itself${until ? ` at ${until}` : ""}.`;
 // A question the agent asked with a "blocked" result, answered in its terminal
 // (Peek) instead of through the board: once the agent has stopped after asking
 // and then works again, the question is answered. Returns the run's new flags.
@@ -1464,7 +1742,7 @@ function alert() {
     let next = t;
     if (mine) {
       let note = t.attention ?? null;
-      if (stopped && (st === "blocked" || st === "idle" || st === "done" || st === "waiting")) note = STOPPED(who, r.limit.until);
+      if (stopped && (st === "blocked" || st === "idle" || st === "done" || st === "waiting")) note = STOPPED(who, r.limit.until, runProgram(r, member(r.member, t)));
       else if (st === "blocked" && !r.limit) note = WAITS(who);
       else if (st && st !== "blocked") note = null;
       if (note !== (t.attention ?? null)) next = { ...next, attention: note };
@@ -1477,7 +1755,7 @@ function alert() {
     }
     const akey = stopped ? "stopped" : st;
     if (r.background && !inPane(r) && st && akey !== r.alerted) {
-      if (akey === "stopped") event("warning", `${who} stopped at the usage limit`, `${t.title}: peek, then run /rate-limit-options`, { terminal: r.terminal, sound: "blocked" });
+      if (akey === "stopped") event("warning", `${who} stopped at the usage limit`, runProgram(r, member(r.member, t)) === "codex" ? `${t.title}: Nudge it after the reset` : `${t.title}: peek, then run /rate-limit-options`, { terminal: r.terminal, sound: "blocked" });
       else if (akey === "blocked") event("warning", `${who} needs you`, t.title, { terminal: r.terminal, sound: "blocked" });
       else if (akey === "limited") event("info", `${who} hit the usage limit`, `${t.title}: continues at ${r.limit?.until ?? "the reset"}`, { terminal: r.terminal });
       next = { ...next, runs: next.runs.map((x) => (x.id === r.id ? { ...x, alerted: akey } : x)) };
@@ -1856,7 +2134,7 @@ function freeName(name, taken) {
   return n;
 }
 // A member as a value: only its own fields, with hand-offs kept to ids in `ids`.
-const MEMBER_FIELDS = ["id", "name", "role", "program", "model", "args", "brief", "color", "capacity", "handoffs", "secrets"];
+const MEMBER_FIELDS = ["id", "name", "role", "program", "model", "args", "brief", "color", "capacity", "handoffs", "secrets", "fallbacks"];
 function cleanMember(m, ids) {
   const out = {};
   for (const k of MEMBER_FIELDS) if (m[k] !== undefined) out[k] = m[k];
@@ -1866,7 +2144,20 @@ function cleanMember(m, ids) {
   out.args = Array.isArray(out.args) ? out.args.map(String) : [];
   out.handoffs = (out.handoffs ?? []).filter((id) => !ids || ids.has(id));
   out.secrets = [...new Set((Array.isArray(out.secrets) ? out.secrets : []).map((n) => String(n).trim().toUpperCase()).filter((n) => SECRET_NAME.test(n)))];
+  out.fallbacks = cleanFallbacks(out.fallbacks, out.program);
   return out;
+}
+// Fallback programs: each once, never the first choice, each with its own model and arguments.
+export function cleanFallbacks(list, program) {
+  const seen = new Set([program]);
+  const out = [];
+  for (const f of Array.isArray(list) ? list : []) {
+    const p = String(f?.program ?? "").trim();
+    if (!p || seen.has(p)) continue;
+    seen.add(p);
+    out.push({ program: p, model: String(f.model ?? "").trim(), args: Array.isArray(f.args) ? f.args.map(String) : [] });
+  }
+  return out.slice(0, 3);
 }
 function cleanTeam(members) {
   if (!Array.isArray(members)) throw new Error("members must be a list.");
@@ -1885,6 +2176,7 @@ async function teamCheck(members, other = true) {
   for (const m of members) {
     const base = runOf(m.program);
     if (!(await installed(base[0]))) warnings.push(`${m.name}: ${m.program} is not installed on ${MACHINE ?? "this machine"}.`);
+    for (const f of m.fallbacks ?? []) if (!(await installed(runOf(f.program)[0]))) warnings.push(`${m.name}: the fallback ${f.program} is not installed on ${MACHINE ?? "this machine"}.`);
     if (other && m.model) warnings.push(`${m.name}: model "${m.model}" must be available to ${m.program} here.`);
     if (other && m.args?.length) warnings.push(`${m.name}: arguments "${m.args.join(" ")}" must work with ${m.program} here.`);
   }
@@ -2288,7 +2580,7 @@ function live() {
   const out = {};
   for (const t of tasks) for (const r of t.runs ?? []) {
     if (!r.terminal || r.terminal in out) continue;
-    if (r === activeRun(t) || isLive(r)) out[r.terminal] = { status: runStatus(r), live: isLive(r), pane: inPane(r), reported: term(r.terminal)?.status != null, limit: r.limit ?? null };
+    if (r === activeRun(t) || isLive(r)) out[r.terminal] = { status: runStatus(r), live: isLive(r), pane: inPane(r), reported: term(r.terminal)?.status != null, limit: r.limit ?? null, program: r.program ?? null };
   }
   return out;
 }
@@ -2303,7 +2595,7 @@ function save() {
     writeAtomic(P("settings.json"), JSON.stringify(settings, null, 2));
   }
   const seq = Date.now();
-  writeAtomic(P("state.json"), JSON.stringify({ protocol: PROTOCOL, version: VERSION, machine: MACHINE, home: HOME, secretClient: { node: process.execPath, engine: ENGINE_FILE }, limitGate, loadGate, boardDefaults: DEFAULT_BOARD, seq, tasks, boards: boards.map((b) => (goneSince[b.id] != null ? { ...b, missing: goneSince[b.id] } : b)), teams, settings, spaces: world.spaceBoards, pins, live: liveNow, events, applied }));
+  writeAtomic(P("state.json"), JSON.stringify({ protocol: PROTOCOL, version: VERSION, machine: MACHINE, home: HOME, secretClient: { node: process.execPath, engine: ENGINE_FILE }, limitGates, loadGate, boardDefaults: DEFAULT_BOARD, seq, tasks, boards: boards.map((b) => (goneSince[b.id] != null ? { ...b, missing: goneSince[b.id] } : b)), teams, settings, spaces: world.spaceBoards, pins, live: liveNow, events, applied }));
   writeAtomic(P("seq"), String(seq));
   dirty = false;
   lastLive = liveText;
@@ -2311,7 +2603,7 @@ function save() {
 }
 // board.json: what agents outside the board read (the skill and README.md).
 function summary() {
-  const memberView = (m, t) => ({ name: m.name, role: m.role, program: m.program, model: m.model || null, tasks_at_once: capacityOf(m), hands_off_to: (m.handoffs ?? []).map((id) => member(id, t)?.name).filter(Boolean) });
+  const memberView = (m, t) => ({ name: m.name, role: m.role, program: m.program, model: m.model || null, fallbacks: (m.fallbacks ?? []).map((f) => f.program), tasks_at_once: capacityOf(m), hands_off_to: (m.handoffs ?? []).map((id) => member(id, t)?.name).filter(Boolean) });
   const body = {
     machine: MACHINE ?? os.hostname(), protocol: PROTOCOL, engine: VERSION, inbox: P("inbox"),
     columns: COLUMNS.map((c) => c.id), autopilot: settings.autopilot,
@@ -2364,7 +2656,7 @@ async function dryRun(file) {
     const used = room.get(key) ?? busyCount(t.board, m?.id);
     if (!m) decided.set(t.id, "would flag: no member");
     else if (!shown(t)) decided.set(t.id, `would wait (${why}): no open space shows its board`);
-    else if (startGate()) decided.set(t.id, `would wait (${why}): ${startGate()}`);
+    else if (startGate(m)) decided.set(t.id, `would wait (${why}): ${startGate(m)}`);
     else if (started.has(key) || used >= capacityOf(m)) decided.set(t.id, `would wait (${why}): ${m.name} is busy`);
     else { decided.set(t.id, `WOULD START ${m.name} (${why})`); room.set(key, used + 1); started.add(key); }
   }
@@ -2406,6 +2698,7 @@ async function pass() {
       checkFolders();
       await limits();
       updateLimitGate();
+      await switches();
       gateWaits();
       heavyWaits();
       await waits();

@@ -61,9 +61,11 @@ Read `board.json`. It holds:
   `team`, `column` and `assignee`. `working` is the agent status while one
   runs: `working`, `blocked`, `done`, `idle`, `starting` or `limited`.
   `limited` means that Claude Code waits for a usage limit to reset and
-  continues by itself. `limit` is `{ until, auto }` or null: `until` is the
-  reset time as Claude prints it ("10pm") or null, and `auto` is false when
-  Claude stopped at the limit. `attention` is a note for the person, or null. It also has
+  continues by itself. `limit` is `{ until, auto, program, seen }` or null:
+  `until` is the reset time as the program prints it ("10pm", "3:05 PM") or
+  null, `auto` is false when the program stopped at the limit (Codex always
+  stops), `program` is the run's program, and `seen` is when the engine first
+  saw the limit. `attention` is a note for the person, or null. It also has
   `worktree`, `task_folder`, `recent` (the last history lines) and `updated`.
 
 The engine updates `board.json` within a few seconds of a change.
@@ -175,6 +177,31 @@ into `board.json`, the state files, a brief or the inbox. When the engine starts
 that member, the agent gets the values as environment variables, and its brief
 names them. You set the values in the Teams window. Requests in the inbox
 cannot set, read or list secret values.
+
+## Usage limits and fallback programs
+
+Each member has a first program (`program`, `model`, `args`) and can have
+fallback programs (`fallbacks`: a list of `{ program, model, args }`). In
+`board.json`, `members[].fallbacks` lists their names. The engine finds a
+usage limit on a run's screen: Claude Code's "usage limit reached" lines and
+Codex's "You've hit your usage limit". Then:
+
+- That program is at its limit on this machine until the reset, plus 5
+  minutes. A new start of a member uses the member's first program that is not
+  at its limit. A member whose programs are all at their limit waits, and its
+  card says "Waits for the usage limit to reset at <time>". A Start by the
+  person still uses the first program.
+- A run that stays at the limit for a minute moves to the member's next free
+  program when the reset is further away than the machine setting
+  `limitSwitch` (minutes, default 30, 0 = always). A Codex run always moves,
+  because Codex does not continue by itself. The engine writes
+  `tasks/<id>/handover.<run>.md` (the run's last screen, `git status`, the
+  diff stat, the branch's commits and the end of its transcript), ends the run
+  and starts the same member on the other program. Its brief starts with
+  "You take over from <program>". The task history says "<name> hit the
+  <program> usage limit and goes on with <program>".
+- This happens only with Autopilot on. A member without a fallback waits for
+  the reset as before.
 
 ## Heavy jobs and a busy machine
 

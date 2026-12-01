@@ -56,6 +56,13 @@ another machine's terminals and spaces are `<machine>/t7`. `qual()` and
 - A Claude Code run that waits for a usage limit shows "usage limit" and the
   reset time. The engine reads the core's status message, and the screen once
   per status change (and once a minute while it waits), for Claude Code's
-  limit sentences. Other agents are not classified. A run shown in a Herdr
+  limit sentences. For Codex runs it reads the screen once per status change
+  for "You've hit your usage limit". Other agents are not classified.
+- A member can have a fallback program (Teams: "At a usage limit, go on
+  with"). Limits are kept per program and machine (`limitGates` in
+  state.json). New starts take the first program not at its limit, and a run
+  at a limit moves to the fallback with a handover file (engine/README.md,
+  "Usage limits and fallback programs"). The handover has the old session's
+  screen and transcript tail, not its memory: the new agent starts fresh. A run shown in a Herdr
   pane still gets Herdr's own blocked toast and sound: that is the app's, not
   the board's.

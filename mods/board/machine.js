@@ -11,6 +11,7 @@ import { button, tiny, label, field, chips, section, titleRow, closeButton } fro
 const COLS = 120;          // one column per 30 s
 const SPAN = 3600000;      // the last hour
 const ROW_H = 54;
+const PROGRAM_NAMES = { claude: "Claude Code", codex: "Codex" };
 const PRESSURE = [{ id: "0", label: "Off" }, { id: "2", label: "Warning" }, { id: "4", label: "Critical" }];
 
 // Theme colors are #rrggbb: add an alpha for shading.
@@ -79,6 +80,7 @@ export class MachineView extends View {
       swap: mk("swap", s.gateSwap ? Math.round(s.gateSwap * 100) : 0, "0"),
       runs: mk("runs", s.maxRuns ?? 20, "20"),
       cleanup: mk("cleanup", s.cleanupDone ?? 30, "30"),
+      switch: mk("switch", s.limitSwitch ?? 30, "30"),
     };
     this.pressure = String(s.gatePressure ?? 2);
   }
@@ -106,6 +108,7 @@ export class MachineView extends View {
       gateSwap: Math.round(num(this.st.swap, 0, 100, 0)) / 100,
       maxRuns: Math.round(num(this.st.runs, 2, 99, 20)),
       cleanupDone: Math.round(num(this.st.cleanup, 0, 1440, 30)),
+      limitSwitch: Math.round(num(this.st.switch, 0, 10080, 30)),
     };
     this.busy = true; this.error = "";
     cx.notify();
@@ -171,7 +174,8 @@ export class MachineView extends View {
     return v_flex().gap(4)
       .child(div().text_size(12.5).text_color(g ? tm.blocked : tm.working)
         .child(g ? `Gate closed: ${g.detail} since ${hhmm(g.since)}. No new starts on this machine.` : "Gate open: new starts allowed."))
-      .when(Boolean(d?.limitGate), (el) => el.child(div().text_size(12).text_color(tm.muted).child(`Usage limit: no new starts until ${d.limitGate.text}.`)))
+      .children(Object.entries(d?.limitGates ?? (d?.limitGate ? { claude: d.limitGate } : {})).filter(([, g]) => g.until + 300000 > Date.now()).map(([p, g]) =>
+        div().text_size(12).text_color(tm.muted).child(`${PROGRAM_NAMES[p] ?? p} is at its usage limit until ${g.text}: members with a fallback use it, the others wait.`)))
       .children(Array.from({ length: slots }, (_, i) => {
         const h = held.find((x) => x.slot === `slot-${i + 1}`) ?? (i === 0 && held.length && !held.some((x) => /^slot-\d+$/.test(x.slot)) ? held[0] : null);
         const row = h_flex().id(`slot-${i}`).gap(8).items_center().text_size(12)
@@ -206,7 +210,8 @@ export class MachineView extends View {
         .child(f("swap", "Swap gate (%)", "No new starts above this share of swap used; 0 = off. macOS keeps swap, so keep it off or high.")))
       .child(h_flex().gap(16).items_start()
         .child(f("cleanup", "Clean up after Review (min)", "Idle agent sessions of a task close once it has sat in Review or Done this long; 0 = never. A member's earlier session closes as soon as that member finishes a later run of the task."))
-        .child(div().flex_1()).child(div().flex_1()));
+        .child(f("switch", "Move at a usage limit (min)", "A run at a usage limit moves to its member's fallback program when the reset is further away than this; 0 = always. A Codex run always moves. Set the fallback per member in Teams."))
+        .child(div().flex_1()));
   }
 
   render(cx) {

@@ -2,7 +2,7 @@
 // make, rename, duplicate or delete teams, copy a team to another machine, copy
 // a member in from another team, and edit the team's members: which program
 // and model each runs, their brief, and who they may hand a task to.
-import { View, div } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState } from "gpui-base";
 import { theme, props, closeOverlay, openOverlay, machines } from "herdr";
 import { MOD, team, member, uid, programs, knownNow, PALETTE, capacityOf, teamsOf, teamById, served, setTeamMembers, teamOp, copyTeam, stateOf, SECRET_NAME, secretAccount, secretStatus, secretSet } from "./state.js";
@@ -64,7 +64,7 @@ export class TeamsView extends View {
   // Shows one member in the form; its text states are made here, never in render.
   select(m, cx) {
     this.releaseStates();
-    this.current = m ? { ...m, handoffs: [...(m.handoffs ?? [])], secrets: [...(m.secrets ?? [])] } : null;
+    this.current = m ? { ...m, handoffs: [...(m.handoffs ?? [])], secrets: [...(m.secrets ?? [])], fallbacks: (m.fallbacks ?? []).map((f) => ({ ...f, args: [...(f.args ?? [])] })) } : null;
     this.secretSet = {};   // NAME -> true | false | undefined (still asking)
     this.secretEdit = null; // the NAME whose value is being replaced
     this.secretError = "";
@@ -83,6 +83,8 @@ export class TeamsView extends View {
       model: bind(InputState.new({ value: m.model ?? "", placeholder: "the program's default" }), "model"),
       args: bind(InputState.new({ value: joinArgs(m.args), placeholder: "e.g. --permission-mode acceptEdits" }), "argsText"),
       capacity: bind(InputState.new({ value: String(capacityOf(m)), placeholder: "1" }), "capacityText"),
+      fbModel: bind(InputState.new({ value: m.fallbacks?.[0]?.model ?? "", placeholder: "the program's default" }), "fbModel"),
+      fbArgs: bind(InputState.new({ value: joinArgs(m.fallbacks?.[0]?.args), placeholder: "only for the fallback program" }), "fbArgsText"),
       secretName: InputState.new({ placeholder: "NAME, e.g. GITHUB_TOKEN" }),
       secretValue: InputState.new({ placeholder: "value (one line)" }),
       brief: new MarkdownEditor({
@@ -187,7 +189,14 @@ export class TeamsView extends View {
     if (!c) return;
     if (!c.name.trim()) { this.error = "Give them a name."; cx.notify(); return; }
     if (team(this.ctx()).some((m) => m.id !== c.id && m.name.trim().toLowerCase() === c.name.trim().toLowerCase())) { this.error = "Another member has that name; hand-offs go by name."; cx.notify(); return; }
-    const clean = { ...c, name: c.name.trim(), role: c.role.trim() || "Agent", model: (c.model ?? "").trim(), args: splitArgs(c.argsText ?? joinArgs(c.args)), argsText: undefined, capacity: capacityOf({ capacity: c.capacityText ?? c.capacity }), capacityText: undefined, handoffs: c.handoffs.filter((id) => id !== c.id && team(this.ctx()).some((m) => m.id === id)) };
+    // The fallback program at a usage limit: the first of `fallbacks` (the form edits one).
+    const f0 = c.fallbacks?.[0] ?? null;
+    const fbProgram = c.fbProgram !== undefined ? c.fbProgram : f0?.program ?? "";
+    const fallbacks = fbProgram && fbProgram !== c.program
+      ? [{ program: fbProgram, model: (c.fbModel ?? f0?.model ?? "").trim(), args: splitArgs(c.fbArgsText ?? joinArgs(f0?.args)) }, ...(c.fallbacks ?? []).slice(1).filter((f) => f.program !== fbProgram && f.program !== c.program)]
+      : [];
+    const clean = { ...c, name: c.name.trim(), role: c.role.trim() || "Agent", model: (c.model ?? "").trim(), args: splitArgs(c.argsText ?? joinArgs(c.args)), argsText: undefined, capacity: capacityOf({ capacity: c.capacityText ?? c.capacity }), capacityText: undefined, handoffs: c.handoffs.filter((id) => id !== c.id && team(this.ctx()).some((m) => m.id === id)),
+      fallbacks, fbProgram: undefined, fbModel: undefined, fbArgsText: undefined };
     const list = team(this.ctx());
     this.op(cx, { op: "team-set-members", team: this.teamId, members: list.some((m) => m.id === c.id) ? list.map((m) => (m.id === c.id ? clean : m)) : [...list, clean] });
     this.current = { ...clean };
@@ -209,6 +218,40 @@ export class TeamsView extends View {
     if (!c) return;
     this.op(cx, { op: "team-set-members", team: this.teamId, members: team(this.ctx()).filter((m) => m.id !== c.id).map((m) => ({ ...m, handoffs: (m.handoffs ?? []).filter((id) => id !== c.id) })) });
     this.select(team(this.ctx()).find((m) => m.id !== c.id) ?? null, cx);
+  }
+
+  // The program to go on with when the first one hits its usage limit: at the
+  // next start, and in the middle of a run (the board hands the work over).
+  fallbackForm(c, known, tm) {
+    const fb = c.fbProgram !== undefined ? c.fbProgram : c.fallbacks?.[0]?.program ?? "";
+    const items = [
+      { id: "", label: "None: wait for the reset" },
+      ...known.filter((p) => p.key !== c.program && (p.installed || p.key === fb)).map((p) => ({ id: p.key, label: p.name, icon: programIcon(p, 12) })),
+      ...(fb && fb !== c.program && !known.some((p) => p.key === fb) ? [{ id: fb, label: fb }] : []),
+    ];
+    const on = fb && fb !== c.program;
+    // Folded by default: one line that says what is set; click to edit.
+    const model = c.fbModel !== undefined ? c.fbModel.trim() : c.fallbacks?.[0]?.model ?? "";
+    const name = known.find((p) => p.key === fb)?.name ?? fb;
+    const summary = on ? `go on with ${name}${model ? ` · ${model}` : ""}` : "wait for the reset";
+    const head = h_flex().id("fb-toggle").mt(12).gap(6).items_center().cursor_pointer().rounded(5).py(3)
+      .hover((st) => st.bg(tm.hover))
+      .on_click((_e, cx) => { this.fbOpen = !this.fbOpen; cx.notify(); })
+      .child(svg(`mods/${MOD}/${this.fbOpen ? "chevron-down" : "chevron-right"}.svg`).size(11).flex_none().text_color(tm.dim))
+      .child(div().text_size(11.5).font_medium().text_color(tm.muted).child("At a usage limit"))
+      .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(tm.dim).child(summary));
+    if (!this.fbOpen) return v_flex().child(head);
+    return v_flex()
+      .child(head)
+      .child(chips("fb", items, on ? fb : "", (id, cx) => { this.current.fbProgram = id; this.dirty = true; cx.notify(); }))
+      .child(div().pt(3).text_size(10.5).text_color(tm.dim).child(on
+        ? "New starts use it while the first program is at its limit. A run that hits the limit moves to it when the reset is further away than the machine's setting (Machine…); the new session gets a handover of the old one."
+        : "The member waits until the limit resets."))
+      .when(Boolean(on), (el) => el
+        .child(label("Fallback model"))
+        .child(field(this.states.fbModel, this.focusedField === "fbModel"))
+        .child(label("Fallback extra arguments"))
+        .child(field(this.states.fbArgs, this.focusedField === "fbArgsText")));
   }
 
   // The bar above the editor: machines, their teams, and what to do with the team.
@@ -272,7 +315,7 @@ export class TeamsView extends View {
         .child(dot(colorOf(tm, m.color), 9))
         .child(v_flex().flex_1().min_w(0)
           .child(div().truncate().text_size(12.5).font_medium().text_color(tm.foreground).child(m.name))
-          .child(div().truncate().text_size(10.5).text_color(tm.dim).child(`${m.role}${prog ? ` · ${prog.name}` : ` · ${m.program}`}${m.model ? ` · ${m.model}` : ""}`)))
+          .child(div().truncate().text_size(10.5).text_color(tm.dim).child(`${m.role}${prog ? ` · ${prog.name}` : ` · ${m.program}`}${m.model ? ` · ${m.model}` : ""}${m.fallbacks?.length ? ` → ${m.fallbacks.map((f) => known.find((p) => p.key === f.program)?.name ?? f.program).join(" → ")}` : ""}`)))
         .when(Boolean(prog), (el) => el.child(programIcon(prog, 13)));
     };
     const left = v_flex().w(240).h_full().flex_none().gap(4).pr(14).border_r(1).border_color(tm.border)
@@ -294,6 +337,7 @@ export class TeamsView extends View {
             .child(field(this.states.model, this.focusedField === "model"))
             .child(label("Extra arguments (added after the model, on every machine)"))
             .child(field(this.states.args, this.focusedField === "argsText"))
+            .child(this.fallbackForm(c, known, tm))
             .child(label("Tasks at once (with worktrees, each task has its own checkout)"))
             .child(div().w(90).child(field(this.states.capacity, this.focusedField === "capacityText")))
             .child(label("Secrets"))

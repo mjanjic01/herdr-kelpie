@@ -532,3 +532,119 @@ test("every member may hand back to the Planner, besides its own hand-offs", () 
   assert.deepEqual(names(team[0]), ["Bo", "Greg"]);
   assert.deepEqual(handoffTargets(team[1], team.filter((x) => x.id !== "planner")).map((x) => x.name), ["Cy"]);
 });
+
+// ---- fallback programs at a usage limit ----
+import { codexLimitOf, pickProgram, switchTarget, chainOf, asMember, cleanFallbacks, transcriptTail, findTranscript, claudeProjectDir, runProgram } from "./engine.mjs";
+const fs = fsx, os = osx, path = pathx;
+const NOW = new Date("2026-12-01T17:00:00").getTime();
+const BO = { id: "bo", name: "Bo", program: "claude", model: "claude-opus-5-5", args: ["--disallowedTools=x"],
+  fallbacks: [{ program: "codex", model: "gpt-6.1-sol", args: ["-c", "mcp_servers.x.enabled=false"] }] };
+
+test("codex: the limit line at the bottom, with its reset", () => {
+  const screen = "• I changed the parser.\n■ You’ve hit your usage limit. Visit https://chatgpt.com/codex/settings/usage to purchase more credits or try again at 3:05 PM.\n\n› Ask Codex to do anything\n  gpt-6.1-sol · 80% context left";
+  assert.deepEqual(codexLimitOf(screen), { until: "3:05 PM", auto: false });
+});
+test("codex: a limit it got past is no limit", () => {
+  assert.equal(codexLimitOf("■ You've hit your usage limit. try again at 3:05 PM.\n• Continuing with the tests"), null);
+});
+test("codex: no limit line", () => {
+  assert.equal(codexLimitOf("• All tests pass.\n› "), null);
+  assert.equal(codexLimitOf("Usage limit reached · continuing automatically at 10pm"), null);
+});
+test("resetAt reads both programs' times", () => {
+  const at = (x) => new Date(resetAt(x, NOW));
+  assert.equal(at("10pm").getHours(), 22);
+  assert.equal(at("3:05 PM").getMinutes(), 5);
+  assert.equal(at("10pm (Europe/Berlin)").getHours(), 22);
+  assert.equal(at("9am").getDate(), 2); // earlier today: tomorrow's
+  assert.equal(at("Dec 2nd, 2026 3:05 PM").getDate(), 2);
+  assert.equal(resetAt("soon", NOW), null);
+});
+test("chainOf: the first choice, then the fallbacks, never twice", () => {
+  assert.deepEqual(chainOf(BO).map((e) => e.program), ["claude", "codex"]);
+  assert.deepEqual(chainOf({ program: "codex", fallbacks: [{ program: "codex" }, { program: "claude" }] }).map((e) => e.program), ["codex", "claude"]);
+  assert.deepEqual(chainOf({ program: "claude" }).map((e) => e.program), ["claude"]);
+});
+test("asMember: model and arguments go with the program", () => {
+  const m = asMember(BO, chainOf(BO)[1]);
+  assert.equal(m.program, "codex");
+  assert.equal(m.model, "gpt-6.1-sol");
+  assert.deepEqual(m.args, ["-c", "mcp_servers.x.enabled=false"]);
+  assert.equal(m.name, "Bo");
+});
+test("pickProgram: the first program not at a limit", () => {
+  assert.equal(pickProgram(BO, {}, NOW).entry.program, "claude");
+  assert.equal(pickProgram(BO, { claude: { until: NOW + 3600000, text: "6pm" } }, NOW).entry.program, "codex");
+  assert.equal(pickProgram(BO, { claude: { until: NOW - 3600000, text: "4pm" } }, NOW).entry.program, "claude");
+  const both = pickProgram(BO, { claude: { until: NOW + 7200000, text: "7pm" }, codex: { until: NOW + 3600000, text: "6pm" } }, NOW);
+  assert.equal(both.wait, "Waits for the usage limit to reset at 6pm");
+  // Without a fallback, a Codex limit does not stop a Claude member.
+  assert.equal(pickProgram({ program: "claude" }, { codex: { until: NOW + 3600000, text: "6pm" } }, NOW).entry.program, "claude");
+  assert.match(pickProgram({ program: "claude" }, { claude: { until: NOW + 3600000, text: "6pm" } }, NOW).wait, /6pm/);
+});
+test("switchTarget: far resets move, near ones wait, Codex always moves", () => {
+  const gates = { claude: { until: NOW + 5 * 3600000, text: "10pm" } };
+  const run = (program, limit) => ({ program, limit });
+  assert.equal(switchTarget(BO, run("claude", { until: "10pm" }), gates, NOW + 5 * 3600000, 30, NOW)?.program, "codex");
+  assert.equal(switchTarget(BO, run("claude", { until: "5:10pm", auto: true }), gates, NOW + 10 * 60000, 30, NOW), null);
+  // Claude stopped at the limit (auto-continue cancelled): it would not go on by itself.
+  assert.equal(switchTarget(BO, run("claude", { until: "5:10pm", auto: false }), gates, NOW + 10 * 60000, 30, NOW)?.program, "codex");
+  assert.equal(switchTarget(BO, run("claude", { until: null }), gates, null, 30, NOW)?.program, "codex");
+  assert.equal(switchTarget(BO, run("claude", null), gates, null, 30, NOW), null);
+  // Codex at its limit moves back to Claude when Claude is free.
+  assert.equal(switchTarget(BO, run("codex", { until: "5:10pm" }), { codex: { until: NOW + 600000, text: "x" } }, NOW + 600000, 30, NOW)?.program, "claude");
+  // Both at a limit: nowhere to go.
+  assert.equal(switchTarget(BO, run("codex", { until: null }), { ...gates, codex: { until: NOW + 600000, text: "x" } }, null, 30, NOW), null);
+  // No fallback: stays.
+  assert.equal(switchTarget({ program: "claude" }, run("claude", { until: null }), gates, null, 30, NOW), null);
+  // A run from before programs were recorded: its member's program.
+  assert.equal(runProgram({}, BO), "claude");
+});
+test("cleanFallbacks: programs once, not the first choice, at most three", () => {
+  assert.deepEqual(cleanFallbacks([{ program: "codex", model: " m ", args: [1] }, { program: "codex" }, { program: "claude" }, { program: "" }], "claude"),
+    [{ program: "codex", model: "m", args: ["1"] }]);
+  assert.deepEqual(cleanFallbacks(undefined, "claude"), []);
+});
+test("transcriptTail: Claude Code and Codex lines as text", () => {
+  const claude = [
+    { type: "user", message: { role: "user", content: "Fix the parser" } },
+    { type: "assistant", message: { content: [{ type: "text", text: "Looking." }, { type: "tool_use", name: "Bash", input: { command: "npm test" } }] } },
+    { type: "user", message: { content: [{ type: "tool_result", content: "2 failing" }] } },
+    { type: "api-request" },
+  ].map((o) => JSON.stringify(o)).join("\n");
+  const c = transcriptTail(claude);
+  assert.match(c, /User: Fix the parser/);
+  assert.match(c, /Agent ran Bash: \{"command":"npm test"\}/);
+  assert.match(c, /Result: 2 failing/);
+  const codex = [
+    { type: "session_meta", payload: { cwd: "/x" } },
+    { type: "response_item", payload: { type: "message", role: "developer", content: [{ type: "input_text", text: "system stuff" }] } },
+    { type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "I will run the tests." }] } },
+    { type: "response_item", payload: { type: "function_call", name: "shell", arguments: "{\"cmd\":\"npm test\"}" } },
+    { type: "response_item", payload: { type: "function_call_output", output: "ok" } },
+  ].map((o) => JSON.stringify(o)).join("\n");
+  const x = transcriptTail(codex);
+  assert.doesNotMatch(x, /system stuff/);
+  assert.match(x, /Agent: I will run the tests\./);
+  assert.match(x, /Agent ran shell/);
+  assert.equal(transcriptTail(Array.from({ length: 100 }, (_, i) => JSON.stringify({ type: "user", message: { content: `m${i} ${"x".repeat(500)}` } })).join("\n"), 40, 5000).split("\n\n").length <= 10, true);
+});
+test("findTranscript: the session that started with the run, in its folder", () => {
+  if (process.env.CLAUDE_CONFIG_DIR || process.env.CODEX_HOME) return;
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "board-tr-"));
+  const cwd = "/Users/me/.herdr/worktrees/app/board-x";
+  const since = Date.now();
+  const cdir = claudeProjectDir(cwd, home);
+  fs.mkdirSync(cdir, { recursive: true });
+  fs.writeFileSync(path.join(cdir, "a.jsonl"), "{}\n");
+  assert.equal(findTranscript("claude", cwd, since, home), path.join(cdir, "a.jsonl"));
+  assert.equal(findTranscript("claude", "/elsewhere", since, home), null);
+  const d = new Date(since);
+  const xdir = path.join(home, ".codex", "sessions", String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0"));
+  fs.mkdirSync(xdir, { recursive: true });
+  fs.writeFileSync(path.join(xdir, "rollout-1.jsonl"), JSON.stringify({ type: "session_meta", payload: { cwd: "/other" } }) + "\n");
+  fs.writeFileSync(path.join(xdir, "rollout-2.jsonl"), JSON.stringify({ type: "session_meta", payload: { cwd } }) + "\n");
+  assert.equal(findTranscript("codex", cwd, since, home), path.join(xdir, "rollout-2.jsonl"));
+  assert.equal(findTranscript("claude", cwd, since + 3600000, home), null); // older than the run
+  fs.rmSync(home, { recursive: true, force: true });
+});

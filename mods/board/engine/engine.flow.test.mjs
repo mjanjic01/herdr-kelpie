@@ -31,6 +31,7 @@ if (cmd === "connect") {
       const s = read();
       const result = m.method === "terminal.list" ? { terminals: s.terminals }
         : m.method === "doc.get" ? { value: { spaces: [{ id: "s1", name: "scratch", folder: s.folder, tabs: [{ id: "tb1", root: { content: { terminal: "t0" } } }] }] } }
+        : m.method === "terminal.read" ? { text: (s.screens ?? {})[m.params.terminal] ?? "" }
         : {};
       process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result }) + "\\n");
     }
@@ -243,4 +244,76 @@ test("a stop right after a reply does not restart the member, and a move to Back
     const reply = s.ask({ op: "reply", id, text: "Anything?" });
     assert.equal(reply.box, "failed");
   } finally { s.cleanup(); }
+});
+
+// A member whose first program is at its usage limit goes on with its fallback:
+// a run in the middle of its work moves (with a handover), and new starts take
+// the fallback until the reset. A member without a fallback waits.
+test("a usage limit moves a run to the member's fallback program", async () => {
+  process.env.BOARD_SWITCH_CONFIRM_MS = "0";
+  const s = scratch();
+  try {
+    const teams = JSON.parse(fs.readFileSync(path.join(s.home, "teams.json"), "utf8"));
+    const bo = teams[0].members.find((m) => m.id === "builder");
+    Object.assign(bo, { program: "codex", model: "gpt-x", args: [], fallbacks: [{ program: "fake", model: "", args: ["--fallback-arg"] }] });
+    const cy = teams[0].members.find((m) => m.id === "reviewer");
+    Object.assign(cy, { program: "codex", fallbacks: [] });
+    fs.writeFileSync(path.join(s.home, "teams.json"), JSON.stringify(teams));
+    const st = JSON.parse(fs.readFileSync(path.join(s.home, "settings.json"), "utf8"));
+    st.programs.codex = { name: "Codex", run: ["true"] };
+    fs.writeFileSync(path.join(s.home, "settings.json"), JSON.stringify(st));
+
+    const made = s.ask({ title: "Build the parser", folder: s.folder, assignee: "Bo", column: "doing" });
+    assert.equal(made.started, true, JSON.stringify(made));
+    const r1 = s.task(made.id).runs.at(-1);
+    assert.equal(r1.program, "codex");
+
+    // Codex goes back to its prompt; its limit line shows a moment later.
+    s.setStatus(r1.terminal, "idle");
+    s.pass(); // reads a screen without the limit yet
+    assert.equal(s.task(made.id).runs.at(-1).limit ?? null, null);
+    const c = s.core();
+    c.screens = { [r1.terminal]: "• Wrote the tokenizer.\n■ You've hit your usage limit. Visit https://chatgpt.com/codex/settings/usage or try again at 11:55 PM.\n› Ask Codex" };
+    fs.writeFileSync(path.join(s.root, "core.json"), JSON.stringify(c));
+    await new Promise((r) => setTimeout(r, 5200));
+    s.pass(); // reads again, sees the limit and (confirmed at once here) moves the run
+    assert.equal(s.task(made.id).runs.find((r) => r.id === r1.id).limit?.until, "11:55 PM");
+    s.pass(); // a quiet pass: nothing moves twice
+    const t = s.task(made.id);
+    const old = t.runs.find((r) => r.id === r1.id);
+    assert.equal(old.exit, "limit-switch");
+    assert.equal(await s.killed(r1.terminal), true);
+    const r2 = t.runs.at(-1);
+    assert.notEqual(r2.id, r1.id);
+    assert.equal(t.runs.length, 2);
+    assert.equal(r2.program, "fake");
+    assert.equal(r2.takesOver, r1.id);
+    assert.match(t.history.map((h) => h.text).join("\n"), /Bo hit the Codex usage limit \(reset 11:55 PM\) and goes on with Fake/);
+    const brief = fs.readFileSync(path.join(s.home, "tasks", made.id, "brief.md"), "utf8");
+    assert.match(brief, /# You take over from Codex/);
+    const handover = fs.readFileSync(path.join(s.home, "tasks", made.id, `handover.${r1.id}.md`), "utf8");
+    assert.match(handover, /Wrote the tokenizer/);
+    assert.equal(t.attention ?? null, null);
+    const state = JSON.parse(fs.readFileSync(path.join(s.home, "state.json"), "utf8"));
+    assert.ok(state.limitGates.codex, "the Codex gate is set");
+
+    // A new start of Bo takes the fallback while Codex is at its limit.
+    const second = s.ask({ title: "Build the lexer", folder: s.folder, assignee: "Bo", column: "doing" });
+    assert.equal(second.started, true, JSON.stringify(second));
+    const t2 = s.task(second.id);
+    assert.equal(t2.runs.at(-1).program, "fake");
+    assert.match(t2.history.at(-1).text, /Bo \(Builder\) started on Fake: Codex is at its usage limit until 11:55 PM/);
+
+    // Cy has no fallback: Bo's hand-off to Cy waits for the reset.
+    s.result(t, r2, { action: "handoff", to: "Cy", summary: "Built it." });
+    s.pass();
+    const after = s.task(made.id);
+    assert.equal(after.assignee, "reviewer");
+    assert.equal(after.queued, true);
+    assert.match(after.wait, /^Waits for the usage limit to reset at 11:55 PM/);
+    assert.equal(after.runs.at(-1).id, r2.id);
+  } finally {
+    delete process.env.BOARD_SWITCH_CONFIRM_MS;
+    s.cleanup();
+  }
 });

@@ -141,7 +141,9 @@ export class Board extends View {
     const status = run ? liveStatus(t) : null;
     const space = spaces().find((s) => s.id === t.space);
     const err = this.errors[t.id];
-    const prog = knownNow().find((p) => p.key === m?.program);
+    // The program the run uses (a fallback at a usage limit), else the member's first choice.
+    const prog = knownNow().find((p) => p.key === (run?.program ?? m?.program));
+    const model = run?.program && run.program !== m?.program ? run.model : m?.model;
     const starting = Boolean(this.starting[t.id]) && !run;
     const canStart = Boolean(m) && !run && !starting && t.column !== "done" && !depsOpen(t).length;
     const hasPrs = (t.prs?.length ?? 0) > 0;
@@ -161,13 +163,13 @@ export class Board extends View {
       .child(h_flex().items_center().gap(6)
         .child(memberChip(m, { short: true }))
         .when(Boolean(prog), (el) => el.child(programIcon(prog, 12)))
-        .when(Boolean(m?.model), (el) => el.child(div().text_size(10.5).text_color(tm.dim).truncate().child(m.model)))
+        .when(Boolean(model), (el) => el.child(div().text_size(10.5).text_color(tm.dim).truncate().child(model)))
         .child(div().flex_1())
         .when(Boolean(space), (el) => el.child(div().text_size(10.5).text_color(tm.dim).truncate().max_w(90).child(space.name))))
       .when(!run && !DEP_DONE.has(t.column) && Boolean(depsLine(t)), (el) => el.child(div().text_size(11).text_color(tm.dim).child(depsLine(t))))
       .when(Boolean(t.queued && !run && t.column === "doing" && !depsLine(t)), (el) => el.child(div().text_size(11).text_color(tm.dim).child(t.wait || waitText(t, m))))
       .when(Boolean(t.warn), (el) => el.child(div().text_size(11).text_color(tm.done ?? tm.dim).child(t.warn)))
-      .when(status === "limited", (el) => el.child(div().text_size(11).text_color(tm.muted).child(limitLine(runLimit(run)))))
+      .when(status === "limited", (el) => el.child(div().text_size(11).text_color(tm.muted).child(limitLine(runLimit(run), m?.name, prog?.name))))
       .when(Boolean(t.slotWait && run), (el) => el.child(div().text_size(11).text_color(tm.dim).child(t.slotWait)))
       .when(Boolean(t.worktree?.branch), (el) => el.child(div().text_size(10.5).text_color(tm.dim).truncate().child(`⎇ ${t.worktree.branch}`)))
       .when(Boolean(t.attention), (el) => {
