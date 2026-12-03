@@ -648,3 +648,24 @@ test("findTranscript: the session that started with the run, in its folder", () 
   assert.equal(findTranscript("claude", cwd, since + 3600000, home), null); // older than the run
   fs.rmSync(home, { recursive: true, force: true });
 });
+
+import { screenVerdict } from "./engine.mjs";
+test("a run with no status: its screen says whether it works", () => {
+  const Q = 180000;
+  const start = 1000;
+  // Never moved: working within the window, then not started.
+  let v = screenVerdict(undefined, "Trust this folder? 1. Yes", start + 61000, start, Q);
+  assert.equal(v.verdict, "working");
+  v = screenVerdict(v.seen, "Trust this folder? 1. Yes", start + Q + 1, start, Q);
+  assert.equal(v.verdict, "unstarted");
+  // A spinner timer that ticks: working, however long the run.
+  let w = screenVerdict(undefined, "✳ Ideating… (1m 0s)", start + 61000, start, Q);
+  for (let s = 62; s < 1000; s += 2) w = screenVerdict(w.seen, `✳ Ideating… (${s}s)`, start + s * 1000, start, Q);
+  assert.equal(w.verdict, "working");
+  // It then stops and the screen stays still: quiet, not "not started".
+  const at = start + 1000 * 1000;
+  w = screenVerdict(w.seen, "❯ ", at, start, Q);
+  assert.equal(w.verdict, "working");
+  w = screenVerdict(w.seen, "❯ ", at + Q + 1, start, Q);
+  assert.equal(w.verdict, "quiet");
+});

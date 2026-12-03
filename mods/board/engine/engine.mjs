@@ -1766,6 +1766,22 @@ function alert() {
 
 const QUIET_START = 60000;
 const QUIET_STOP = 30000;
+// A run whose terminal reports no status at all: the core can miss the agent
+// (it once named it after the `nice` wrapper on a starved machine) and then
+// never reports one. Its screen tells instead: a working agent's spinner timer
+// changes it every second, a question or a stopped agent leaves it still.
+const QUIET_SCREEN = 180000;
+const screens = new Map(); // run id -> { text, at, moved }
+// What a run with no status shows: "working" while its screen changed within
+// `quiet`, else "quiet" (it moved once: it started) or "unstarted".
+export function screenVerdict(seen, text, now, started, quiet = QUIET_SCREEN) {
+  const next = !seen ? { text, at: started, moved: false } : seen.text === text ? seen : { text, at: now, moved: true };
+  const verdict = now - next.at <= quiet ? "working" : next.moved ? "quiet" : "unstarted";
+  return { seen: next, verdict };
+}
+async function screenOf(r) {
+  try { return (await core.call("terminal.read", { terminal: r.terminal }))?.text ?? null; } catch { return null; }
+}
 // Claude Code runs each Bash command as a child shell that sources one of its
 // shell snapshots; one still running (a test suite, a Monitor) means the agent
 // waits for its own work, not for the person.
@@ -1880,6 +1896,8 @@ async function waits() {
 }
 async function stalls() {
   const now = Date.now();
+  const live = new Set(tasks.map((t) => activeRun(t)?.id).filter(Boolean));
+  for (const id of screens.keys()) if (!live.has(id)) screens.delete(id);
   for (const t of tasks) {
     const r = activeRun(t);
     if (!r || !isLive(r)) continue;
@@ -1888,7 +1906,13 @@ async function stalls() {
     const st = term(r.terminal)?.status != null ? runStatus(r) : null;
     const who = member(r.member, t)?.name ?? "The agent";
     let stall = null;
-    if (!st && now - r.started > QUIET_START) stall = `${who} has not started: it may be waiting on a question in its terminal. Peek, answer it, then Nudge.`;
+    if (!st && now - r.started > QUIET_START) {
+      const text = await screenOf(r);
+      const v = text == null ? null : screenVerdict(screens.get(r.id), text, now, r.started);
+      if (v) screens.set(r.id, v.seen);
+      if (v?.verdict === "quiet") stall = `${who} shows no status and its screen has not changed for ${QUIET_SCREEN / 60000} minutes. Peek at it, then answer it or Nudge.`;
+      else if (v?.verdict !== "working") stall = `${who} has not started: it may be waiting on a question in its terminal. Peek, answer it, then Nudge.`;
+    } else screens.delete(r.id);
     const stopped = st === "done" || st === "idle";
     let since = stopped ? (r.stoppedAt ?? now) : null;
     if (stopped && now - since > QUIET_STOP) stall = `${who} stopped without writing a result. Peek at what it said, then answer it or Nudge.`;
@@ -2085,7 +2109,20 @@ async function rootBranches() {
     const text = `The board's checkout ${t.folder} switched from ${r.rootBranch} to ${cur} during this run. Check which task did it before other work starts there.`;
     updateTask(t.id, (x) => ({ ...x, warn: text, runs: x.runs.map((y) => (y.id === r.id ? { ...y, rootChanged: cur } : y)), history: hist(x, text, null) }));
   }
+  // The warning goes once the checkout is back on the branch the run began
+  // on, or the task is done. Back on it, a later switch warns again.
+  for (const t of tasks) {
+    if (!SWITCH_WARN.test(t.warn ?? "") || !t.folder) continue;
+    const r = [...t.runs].reverse().find((x) => x.rootChanged && x.rootBranch);
+    if (t.column !== "done") {
+      now[t.folder] ??= await branchOf(t.folder);
+      if (!r || now[t.folder] !== r.rootBranch) continue;
+    }
+    const text = t.column === "done" ? null : `The board's checkout ${t.folder} is back on ${r.rootBranch}.`;
+    updateTask(t.id, (x) => ({ ...x, warn: null, runs: x.runs.map((y) => (y.id === r?.id ? { ...y, rootChanged: null } : y)), ...(text ? { history: hist(x, text, null) } : {}) }));
+  }
 }
+const SWITCH_WARN = /^The board's checkout .* switched from \S+ to \S+ during this run\./;
 
 // A board's team changed: tasks whose assignee is not in it need the person.
 function flagStrangers(boardId) {
