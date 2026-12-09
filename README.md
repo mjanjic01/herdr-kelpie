@@ -15,7 +15,7 @@ Kelpie is a software factory for coding agents in the [Herdr](https://herdr.dev)
 | ![A task](screenshots/task.png) | ![Teams with a Codex member](screenshots/teams.png) |
 | A task: its id (click to copy), description, pull requests, dependencies, runs and history. The folder icon opens its files | The Teams window: a Codex member with its model, and a secret that is set |
 | ![The Machine window](screenshots/machine.png) | ![A task's files](screenshots/files.png) |
-| The Machine window: the last hour's load, memory and swap, the load gate, browser slots and the machine's settings | A task's files: the brief, plan, handoff notes and results the agents leave in its folder, with a preview |
+| The Machine window: the last hour's load, memory and swap, the browser slots, and the settings for task agents, new starts and browsers | A task's files: the brief, plan, handoff notes and results the agents leave in its folder, with a preview |
 
 ## Install
 

@@ -297,7 +297,7 @@ export class MachineView extends View {
     const nice = v.niceness === 0 ? "Normal" : v.niceness >= 19 ? "Lowest" : `Lower (${v.niceness})`;
     return h_flex().gap(12).items_start()
       .child(v_flex().flex_1().min_w(0).gap(12)
-        .child(this.group("Agents", null, [
+        .child(this.group("Task agents", "These apply to agents started for tasks. Agents you start yourself are not affected.", [
           this.setting("niceness", "Priority", "Agents and everything they start run at this priority, so your own work stays fast.",
             { readout: nice, below: this.slider("niceness", "Normal", "Lowest") }),
           this.setting("runs", "Runs per task", this.runsBad() ? `Use a whole number from ${RUNS[0]} to ${RUNS[1]}.` : "After this many finished runs, a task waits for you.",
