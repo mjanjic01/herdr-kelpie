@@ -11,15 +11,15 @@ Kelpie is a software factory for coding agents in the [Herdr](https://herdr.dev)
 | | |
 |---|---|
 | ![The board](screenshots/board.png) | ![The settings menu](screenshots/settings-menu.png) |
-| The board: a task that needs you (with Unblock ↗), one waiting for its dependencies, one working on its own branch, and a Codex reviewer | The board settings menu: Pick up, Worktrees, the board's team, and the Teams, Boards and Machine settings windows (the screenshot still shows the older menu) |
+| The board: a task that needs you (with Unblock ↗), one waiting while the machine is busy, one working on its own branch, a pull request chip, and Codex reviewers | The board settings menu: Pick up, Worktrees, the board's team, and the Teams, Boards and Machine settings windows |
 | ![A task](screenshots/task.png) | ![Teams with a Codex member](screenshots/teams.png) |
-| A task: its id (click to copy), description, pull requests, and its runs on a timeline: who worked on it, on which program and for how long, with the time spent waiting for you hatched. A click on a run shows its result and session; the actions are grouped, with Delete under More | The Teams window: a Codex member, its model from Codex's own list, tasks at once, and who it hands off to |
+| A task: its id (click to copy), description, pull requests, and its runs on a timeline: who worked on it, on which program and for how long, with the time spent waiting for you hatched and a band where the machine was too busy to start the next agent. A click on a run shows its result and session; the actions are grouped, with Delete under More | The Teams window: a Codex member, its model from Codex's own list, tasks at once, and who it hands off to |
 | ![The Machine window](screenshots/machine.png) | ![A task's files](screenshots/files.png) |
-| The Machine window: the last hour's load, memory and swap, the browser slots, and the settings for task agents, new starts and browsers | A task's files: the brief, plan, handoff notes and results the agents leave in its folder, with a preview |
+| The Machine window: the last hour's load, memory and swap, the browser slots, and the settings: Autopilot, Tabs and the rest for task agents, when to pause new starts, and browsers | A task's files: the brief, plan, grill and review notes, test logs, long hand-off notes and results the agents leave in its folder, with a preview |
 
 ![The full timeline of a task](screenshots/timeline.png)
 
-A task's full timeline: a row per member with their runs and time worked, an arrow for each hand-off, the time spent waiting for you and at a usage limit hatched (here Bo moves from Claude Code to Codex), zoom, and every run listed below.
+A task's full timeline: a row per member with their runs and time worked, an arrow for each hand-off, the time spent waiting for you, at a usage limit and while the machine was busy hatched (here Bo waits for the machine, then moves from Claude Code to Codex), zoom, and every run listed below.
 
 ## Install
 
