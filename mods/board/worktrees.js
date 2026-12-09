@@ -7,18 +7,32 @@ async function git(machine, cwd, args) {
   const r = await exec("git", args, { cwd, on: machine, timeout: 120000 });
   return { ok: r.code === 0, out: (r.stdout ?? "").trim(), err: (r.stderr || r.stdout || "").trim() };
 }
+// A machine's core runs at most 16 commands at once and refuses more ("16
+// execs are running already"). Work through many items a few at a time.
+export const AT_ONCE = 6;
+export async function inTurns(items, fn, n = AT_ONCE) {
+  const out = new Array(items.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => {
+    while (next < items.length) { const i = next++; out[i] = await fn(items[i], i); }
+  }));
+  return out;
+}
 // Each task worktree that is still on disk: { path, repo, branch, dirty }.
-// All tasks are checked at once.
+// A check that cannot run is an error, never "not on disk": the caller would
+// then leave that worktree behind.
 export async function worktreesOf(machine, mine) {
-  const found = await Promise.all(mine.map(async (t) => {
+  const found = await inTurns(mine, async (t) => {
     const wt = t.worktree;
     if (!wt?.path) return null;
-    const here = await exec("test", ["-d", wt.path], { on: machine }).then((r) => r.code === 0, () => false);
+    let here;
+    try { here = (await exec("test", ["-d", wt.path], { on: machine })).code === 0; }
+    catch (e) { throw new Error(`Could not check the worktree ${wt.path}: ${e?.message ?? e}`); }
     if (!here) return null;
     let dirty = false;
     try { dirty = (await git(machine, wt.path, ["--no-optional-locks", "status", "--porcelain"])).out !== ""; } catch {}
     return { path: wt.path, repo: wt.repo ?? null, branch: wt.branch ?? null, dirty };
-  }));
+  });
   return found.filter(Boolean);
 }
 

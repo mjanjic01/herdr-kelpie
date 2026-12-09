@@ -8,7 +8,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { theme, props, closeOverlay, run, home, notify, panes } from "herdr";
 import { MOD, COLUMNS, served, stateOf, tasks, activeRun, spaces, qual, request, teamsOf } from "./state.js";
 import { tiny, chips, section, titleRow, closeButton, dot } from "./ui.js";
-import { worktreesOf, dropWorktree, closeSpacesIn } from "./worktrees.js";
+import { worktreesOf, dropWorktree, closeSpacesIn, inTurns } from "./worktrees.js";
 
 const short = (folder) => { const h = home(); return h && folder.startsWith(h + "/") ? `~${folder.slice(h.length)}` : folder; };
 const base = (p) => p.split("/").pop() || p;
@@ -88,17 +88,18 @@ export class BoardsView extends View {
       cx.notify();
       cx.spawn(async (cx) => {
         // The worktrees first: once the tasks are gone, so are their paths.
-        // All at once: each one is a quick rename, its files go in the background.
+        // A few at a time (a machine's core refuses more than 16 commands at once):
+        // each one is a quick rename, its files go in the background.
         const failed = [];
         let done = 0;
         this.progress = `Removing ${wts.length} worktree${wts.length === 1 ? "" : "s"}…`;
         cx.notify();
-        await Promise.all(wts.map(async (w) => {
+        await inTurns(wts, async (w) => {
           const err = await dropWorktree(machine, w);
           if (err) failed.push(`${base(w.path)}: ${err}`);
           this.progress = `Removed ${++done} of ${wts.length} worktrees…`;
           cx.notify();
-        }));
+        });
         this.progress = null;
         if (failed.length) {
           this.error = `The board stays: ${failed.length} worktree${failed.length === 1 ? "" : "s"} could not be removed. ${failed.join(" · ")}`;
