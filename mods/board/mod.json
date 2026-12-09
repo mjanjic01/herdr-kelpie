@@ -1,1 +1,32 @@
-{ "place": "none", "title": "Board", "overlay": { "kind": "window", "width": 0.86, "height": 0.84, "key": "board", "keep": true } }
+{
+ "place": "none",
+ "title": "Board",
+ "overlay": {
+  "kind": "window",
+  "width": 0.86,
+  "height": 0.84,
+  "key": "board",
+  "keep": true
+ },
+ "palette": [
+  {
+   "title": "Board",
+   "command": "mod.open",
+   "args": {
+    "name": "board"
+   },
+   "group": "Board",
+   "words": "kanban tasks agents kelpie window"
+  },
+  {
+   "title": "Board in a tab",
+   "command": "tab.new",
+   "args": {
+    "name": "Board",
+    "mod": "board"
+   },
+   "group": "Board",
+   "words": "kanban tasks agents kelpie"
+  }
+ ]
+}
