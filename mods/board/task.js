@@ -813,6 +813,10 @@ export class TaskView extends View {
         .when(leftovers, (el) => el.child(div().h(1).mx(6).my(2).bg(tm.border)))
         .child(item("delete", deleteLabel, (e, cx) => doDelete(e, cx), { danger: true, disabled: this.busy || (this.confirmDelete && !this.wtCheck) }))
         .when(this.confirmDelete && Boolean(this.wtCheck), (el) => el.child(div().px(10).pb(4).text_size(10.5).text_color(tm.dim).child("Click again to delete. Close this menu to keep it."))));
+    // With nothing to tidy, Delete is the menu's only item: show it inline instead.
+    const inlineDelete = h_flex().flex_none().items_center().gap(8)
+      .when(this.confirmDelete, (el) => el.child(button("delete-cancel", "Cancel", (_e, cx) => { this.confirmDelete = false; this.wtCheck = null; cx.notify(); }, { h: 30, px: 11, disabled: this.busy })))
+      .child(button("delete", deleteLabel, (e, cx) => doDelete(e, cx), { h: 30, px: 11, danger: true, disabled: this.busy || (this.confirmDelete && !this.wtCheck) }));
     const actions = h_flex().flex_wrap().gap(8).items_center()
       .when(needsYou, (el) => el.child(button("unblock", "Unblock in tab ↗", (_e, cx) => this.run(cx, async () => { await unblockInTab(task(t.id)); this.close(); }), { primary: true, disabled: this.busy })))
       .when(canStart, (el) => el.child(button("start", `▶ Start ${m.name}`, (_e, cx) => this.run(cx, () => launch(task(t.id))), { primary: true, disabled: this.busy })))
@@ -826,7 +830,7 @@ export class TaskView extends View {
         seg("edit", "Edit", (_e, cx) => { this.editing = true; this.title.set_value(t.title); this.desc.setValue(t.description ?? ""); this.hint = ""; this.draft = { ...this.draft, title: t.title, description: t.description ?? "", space: t.space, assignee: t.assignee, column: t.column, dependsOn: [...(t.dependsOn ?? [])] }; cx.notify(); this.title.focus(); }),
       ]))
       .child(div().flex_1())
-      .child(more);
+      .child(leftovers ? more : inlineDelete);
     const wtLine = !this.confirmDelete || !this.wtCheck ? null
       : this.wtCheck.error ? `Could not check its worktree: ${this.wtCheck.error}. Delete keeps it.`
       : this.wtCheck.wts.some((w) => w.dirty) ? `Its worktree ${this.wtCheck.wts[0].path.split("/").pop()} goes too, and its uncommitted changes will be lost. The branch stays.`
