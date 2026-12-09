@@ -160,13 +160,13 @@ export class BoardsView extends View {
     return v_flex().id("boards-root").size_full().p(20).bg(tm.popover).text_color(tm.foreground)
       .child(titleRow(only ? `Boards that use ${teamName}` : "Boards", closeButton("boards-close", () => closeOverlay(props().overlay))))
       .child(div().pt(4).text_size(11.5).text_color(tm.dim).child(only
-        ? `Teams belong to one machine: ${teamName} on ${only.machine ?? "this Mac"} is not the team of the same name on another machine.`
+        ? `Teams belong to one machine: ${teamName} on ${only.machine ?? "this computer"} is not the team of the same name on another machine.`
         : "Each machine has its own teams. A board without tasks is forgotten a minute after its folder goes."))
       .child(v_flex().id("boards-scroll").flex_1().min_h(0).overflow_y_scrollbar().pr(4)
         .children(machines.map((m) => {
           const list = (stateOf(m)?.boards ?? []).filter((b) => (!only || b.team === only.team) && !this.removed.has(`${m ?? ""}:${b.id}`));
           return v_flex().gap(8)
-            .child(section(m ?? "This Mac", div().text_size(10.5).text_color(tm.dim).child(`${list.length} board${list.length === 1 ? "" : "s"}`)))
+            .child(section(m ?? "This computer", div().text_size(10.5).text_color(tm.dim).child(`${list.length} board${list.length === 1 ? "" : "s"}`)))
             .children(list.length ? list.map((b) => this.row(m, b)) : [div().text_size(12).text_color(tm.dim).child("No boards.")]);
         })))
       .when(Boolean(this.error), (el) => el.child(div().pt(8).text_size(12).text_color(tm.blocked).child(this.error)));

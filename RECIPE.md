@@ -50,7 +50,7 @@ Kelpie is a software factory for coding agents in Herdr: a kanban board where te
     - "BRIEF": a markdown brief editor whose source and preview scroll together.
     - Remove on the left; with unsaved changes, "unsaved changes", "Undo changes" (back to the saved member; a new unsaved member goes away) and Save. Closing the window saves unsaved changes.
   - `models.js` holds the catalog parsing and the model states (default, ok, retiring, retired, missing, unknown; only a full catalog can call a model missing), tested in `models.test.js` against `fixtures/`.
-- **Board setup and notes dialog:** under the title, the machine and the folder (monospace). Each setting has a title and a one-line hint: "Setup command" (monospace field: runs in each new task worktree before its agent starts, output in setup.log), "Notes about this machine" (every agent on the board reads them in its brief), "Standing answers" (decisions agents follow without asking), and "Browsers per test run" with a − n + stepper (the board's `workers`). The footer shows "Unsaved changes." and "Undo changes" when something changed; Save is on only then, and Cancel closes without saving.
+- **Board setup and notes dialog:** under the title, the machine and the folder (monospace), then two sentences: "Settings for every task on this board: this repository on this machine. Every agent on the board gets them on top of its team brief, so put here what is true for this codebase, not for one role." Each setting has a title and a one-line hint: "Setup command" (monospace field: runs in each new task worktree before its agent starts, output in setup.log), "Notes about this machine" (every agent on the board reads them in its brief), "Standing answers" (decisions agents follow without asking), and "Browsers per test run" with a − n + stepper (the board's `workers`). The footer shows "Unsaved changes." and "Undo changes" when something changed; Save is on only then, and Cancel closes without saving.
 - **Boards window (760×620):** "Boards" from the settings menu lists every board on every machine, grouped by machine, with the board count per machine. Opened from the Teams window, it is "Boards that use <team>" and lists only that team's boards on that team's machine; a line says that a team belongs to one machine. Each board is a rounded card (red border when its folder is gone):
   - The folder's last part, the full path dimmed (`~` for home), and the buttons Show (the board is open in a space), "Open space" (not open, folder there) and "Remove…".
   - A status dot and line: "open in <space names>" (working colour), "not open" (dim) or "folder gone" (blocked colour). Then the task counts per column ("2 In progress · 1 Done", or "no tasks") and "· N running".
@@ -65,6 +65,8 @@ Kelpie is a software factory for coding agents in Herdr: a kanban board where te
     - "Browsers": Browser slots, choices 1 to 8.
     - The footer says "Unsaved changes.", "Saved at hh:mm." or "Fix the marked value to save.", with Revert (while there are changes), Close and Save. Save is on only with a change and a valid runs value, and sends every setting with `set-settings`.
   - "Now" also lists each program at its usage limit and until when.
+
+The screens call the machine Herdr runs on "This computer" (as Herdr's own sidebar does) and other machines by name.
 
 ## How it behaves
 

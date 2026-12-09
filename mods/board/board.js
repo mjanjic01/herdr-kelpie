@@ -66,7 +66,7 @@ export class Board extends View {
     for (const machine of served()) {
       try {
         const did = await ensureEngine(machine);
-        if (did === "installed" || did === "updated") notify({ title: `Board engine ${did}`, body: machine ?? "this Mac", level: "info", timeout: 5000 });
+        if (did === "installed" || did === "updated") notify({ title: `Board engine ${did}`, body: machine ?? "this computer", level: "info", timeout: 5000 });
         const st = stateOf(machine);
         if (st && Object.keys(table).length && JSON.stringify(st.settings?.programs ?? {}) !== JSON.stringify(table)) await request(machine, { op: "set-settings", settings: { programs: table } });
       } catch (e) {
@@ -378,7 +378,7 @@ export class Board extends View {
   emptyTitle(space) {
     const b = boardOfSpace(space);
     if (!space) return "No space";
-    if (outdated(space.machine ?? null)) return `Updating the board engine on ${space.machine ?? "this Mac"}`;
+    if (outdated(space.machine ?? null)) return `Updating the board engine on ${space.machine ?? "this computer"}`;
     if (!stateOf(space.machine ?? null) || !b) return "Waiting for the board engine";
     if (b.taskWorktree) return "This is a task's worktree";
     return `No tasks in ${space.name} yet`;
@@ -387,7 +387,7 @@ export class Board extends View {
     const b = boardOfSpace(space);
     if (!space) return "Open a space first: a board belongs to one checkout.";
     if (outdated(space.machine ?? null)) return "The board installs its new engine there. Changes wait until it runs.";
-    if (!stateOf(space.machine ?? null) || !b) return `The board engine on ${space.machine ?? "this Mac"} has not answered yet. It starts by itself; if this stays, see engine.log in its board folder.`;
+    if (!stateOf(space.machine ?? null) || !b) return `The board engine on ${space.machine ?? "this computer"} has not answered yet. It starts by itself; if this stays, see engine.log in its board folder.`;
     if (b.taskWorktree) return "The board made this worktree for one task. Its tasks are on the board of the repository.";
     return "Add a task, assign it to a team member and drop it into In progress.\nThey hand it on to each other; you watch and step in here.";
   }

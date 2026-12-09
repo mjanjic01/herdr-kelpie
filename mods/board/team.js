@@ -312,7 +312,7 @@ export class TeamsView extends View {
       .child(v_flex().id(`${which}-list`).max_h(300).overflow_y_scrollbar().gap(1)
         .child(option("", "Program default", `${this.progName(program)} picks its model.`, "default"))
         .children(items.map((it, i) => option(it.id, it.name, it.description, i)))
-        .when(busy, (el) => el.child(div().px(10).py(7).text_size(11).text_color(tm.dim).child(`Asking ${this.progName(program)} on ${this.machine ?? "this Mac"} for its models…`))))
+        .when(busy, (el) => el.child(div().px(10).py(7).text_size(11).text_color(tm.dim).child(`Asking ${this.progName(program)} on ${this.machine ?? "this computer"} for its models…`))))
       .child(v_flex().gap(5).px(6).pt(8).pb(4).mt(2).border_t(1).border_color(tm.border)
         .child(div().text_size(10.5).text_color(tm.dim).child(cat?.kind === "full" ? "Another model name:" : `Any name ${this.progName(program)} accepts as --model:`))
         .child(h_flex().gap(6).items_center()
@@ -329,7 +329,7 @@ export class TeamsView extends View {
     const value = this.modelOf(which);
     const cat = catalogNow(this.machine, program);
     const st = modelState(value, cat);
-    const where = this.machine ?? "this Mac";
+    const where = this.machine ?? "this computer";
     const line = (color, text) => div().text_size(11).text_color(color).child(text);
     const sw = st.to ? tiny(`${which}-switch`, `Switch to ${st.toName}`, (_e, cx) => this.setModel(which, st.to, cx)) : null;
     if (st.kind === "retiring" || st.kind === "retired") {
@@ -440,7 +440,7 @@ export class TeamsView extends View {
     return v_flex().gap(8).pt(6).pb(10).border_b(1).border_color(tm.border)
       .child(h_flex().items_center().gap(8)
         .child(div().w(70).text_size(11).font_semibold().text_color(tm.dim).child("MACHINE"))
-        .child(chips("mc", machinesNow.map((m) => ({ id: m ?? "", label: m ?? "This Mac" })), this.machine ?? "", (id, cx) => this.showTeam(id || null, teamsOf(id || null)[0]?.id ?? null, cx))))
+        .child(chips("mc", machinesNow.map((m) => ({ id: m ?? "", label: m ?? "This computer" })), this.machine ?? "", (id, cx) => this.showTeam(id || null, teamsOf(id || null)[0]?.id ?? null, cx))))
       .child(h_flex().items_center().gap(8)
         .child(div().w(70).text_size(11).font_semibold().text_color(tm.dim).child("TEAM"))
         .child(teams.length ? chips("tc", teams.map((t) => ({ id: t.id, label: `${t.name} (${t.members.length})` })), this.teamId ?? "", (id, cx) => this.showTeam(this.machine, id, cx)) : div().text_size(12).text_color(tm.dim).child(stateOf(this.machine) ? "No teams yet." : "The board engine there has not answered."))
@@ -460,10 +460,10 @@ export class TeamsView extends View {
       .when(this.pick === "copy-in", (el) => el.child(h_flex().gap(8).items_center().child(div().w(70).text_size(11).text_color(tm.dim).child("copy in"))
         .child(chips("ci", otherMembers, "", (id, cx) => { const [team, mem] = id.split(":"); this.pick = null; this.op(cx, { op: "team-copy-member", team: this.teamId, from: { team, member: mem } }); }))))
       .when(this.pick === "copy-to", (el) => el.child(h_flex().gap(8).items_center().child(div().w(70).text_size(11).text_color(tm.dim).child("copy to"))
-        .child(chips("ct", others.map((m) => ({ id: m ?? "", label: m ?? "This Mac" })), "", (id, cx) => {
+        .child(chips("ct", others.map((m) => ({ id: m ?? "", label: m ?? "This computer" })), "", (id, cx) => {
           this.pick = null; this.error = ""; cx.notify();
           cx.spawn(async (cx) => {
-            try { const a = await copyTeam(this.machine, this.teamId, id || null); this.info = `Copied to ${id || "this Mac"} as ${a.name}. ${(a.warnings ?? []).join(" ")}`; }
+            try { const a = await copyTeam(this.machine, this.teamId, id || null); this.info = `Copied to ${id || "this computer"} as ${a.name}. ${(a.warnings ?? []).join(" ")}`; }
             catch (e) { this.error = String(e?.message ?? e); }
             cx.notify();
           });
@@ -476,7 +476,7 @@ export class TeamsView extends View {
     const list = team(this.ctx());
     const c = this.current;
     const known = this.known();
-    const where = this.machine ?? "this Mac";
+    const where = this.machine ?? "this computer";
     const progItems = [
       ...known.filter((p) => p.installed || p.key === c?.program).map((p) => ({ id: p.key, label: p.name, icon: programIcon(p, 12) })),
       ...(c && !known.some((p) => p.key === c.program) ? [{ id: c.program, label: c.program }] : []),

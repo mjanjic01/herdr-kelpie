@@ -220,7 +220,7 @@ export const setBoardTeam = (space, teamId) => {
 // failed/, read back for up to `wait` ms), rejects with a failure's error.
 // `pend` puts the change on screen at once.
 export function request(machine, body, { pend = null, wait = 20000 } = {}) {
-  if (outdated(machine)) return Promise.reject(new Error(`Updating the board engine on ${machine ?? "this Mac"}: try again in a moment.`));
+  if (outdated(machine)) return Promise.reject(new Error(`Updating the board engine on ${machine ?? "this computer"}: try again in a moment.`));
   const name = `${uid("s")}.json`;
   // On screen at once, before anything is sent.
   if (pend) setShared(KEY_PENDING, [...(shared(KEY_PENDING) ?? []).filter((p) => Date.now() - p.at < 30000), { name, machine, at: Date.now(), ...pend }]);
@@ -234,7 +234,7 @@ async function send(machine, name, body, wait) {
   const home = await homeOn(machine);
   const text = JSON.stringify({ protocol: PROTOCOL, from: "the board", ...body });
   const w = await exec("sh", ["-c", 'mkdir -p "$1/inbox" && printf "%s" "$3" > "$1/inbox/.$2.tmp" && mv -f "$1/inbox/.$2.tmp" "$1/inbox/$2"', "sh", home, name, text], { on: machine });
-  if (w.code !== 0) throw new Error(`Could not reach the board engine on ${machine ?? "this Mac"}: ${(w.stderr || w.stdout).trim()}`);
+  if (w.code !== 0) throw new Error(`Could not reach the board engine on ${machine ?? "this computer"}: ${(w.stderr || w.stdout).trim()}`);
   for (const end = Date.now() + wait; Date.now() < end;) {
     await exec("sleep", ["0.25"]);
     for (const box of ["done", "failed"]) {
@@ -247,7 +247,7 @@ async function send(machine, name, body, wait) {
       return ans;
     }
   }
-  throw new Error(`The board engine on ${machine ?? "this Mac"} did not answer. Is it running? (${serviceHint(machine, LABEL)})`);
+  throw new Error(`The board engine on ${machine ?? "this computer"} did not answer. Is it running? (${serviceHint(machine, LABEL)})`);
 }
 
 // ---- task changes ----
@@ -795,8 +795,8 @@ export async function ensureEngine(machine) {
     const sh = (await exec("sh", ["-c", "echo $SHELL"], { on: machine })).stdout.trim() || "/bin/zsh";
     const paths = (await exec(sh, ["-lic", "command -v node; command -v hc; id -u; echo $HOME"], { on: machine })).stdout.trim().split("\n").map((x) => x.trim()).filter((x) => x.startsWith("/") || /^\d+$/.test(x));
     const [node, hcPath, uidNum, userHome] = paths;
-    if (!node || !node.startsWith("/")) throw new Error(`Node is not installed on ${machine ?? "this Mac"}: the board engine needs it.`);
-    if (!hcPath?.startsWith("/")) throw new Error(`hc is not on the PATH on ${machine ?? "this Mac"}.`);
+    if (!node || !node.startsWith("/")) throw new Error(`Node is not installed on ${machine ?? "this computer"}: the board engine needs it.`);
+    if (!hcPath?.startsWith("/")) throw new Error(`hc is not on the PATH on ${machine ?? "this computer"}.`);
     // Linux: a systemd user unit in place of the launchd plist (platform.js).
     const linux = (await osOf(machine)) === "linux";
     const plistPath = linux ? `${userHome}/.config/systemd/user/${UNIT}` : `${userHome}/Library/LaunchAgents/${LABEL}.plist`;
@@ -841,7 +841,7 @@ launchctl bootstrap "gui/$6" "$4"`, "sh", home, first, src.version, plistPath, p
       // The skill names this machine's board home (here: ~/.config/herdr-app/board).
       src.skill.replaceAll("~/.herdr/board", home.startsWith(`${userHome}/`) ? `~${home.slice(userHome.length)}` : home),
       src.platform, ...more], { on: machine });
-    if (w.code !== 0) throw new Error(`Could not install the board engine on ${machine ?? "this Mac"}: ${(w.stderr || w.stdout).trim()}`);
+    if (w.code !== 0) throw new Error(`Could not install the board engine on ${machine ?? "this computer"}: ${(w.stderr || w.stdout).trim()}`);
     return have ? "updated" : "installed";
   } finally {
     installing[k] = false;

@@ -332,7 +332,7 @@ export class MachineView extends View {
       .child(titleRow("Machine", closeButton("machine-close", () => this.close())))
       .child(h_flex().pt(8).gap(10).items_center()
         .child(div().w(70).text_size(11).text_color(tm.dim).child("MACHINE"))
-        .child(chips("mc", machines.map((m) => ({ id: m ?? "", label: m ?? "This Mac" })), this.machine ?? "", (id, cx) => this.pick(id || null, cx))))
+        .child(chips("mc", machines.map((m) => ({ id: m ?? "", label: m ?? "This computer" })), this.machine ?? "", (id, cx) => this.pick(id || null, cx))))
       .child(v_flex().id("machine-scroll").flex_1().min_h(0).overflow_y_scrollbar().pr(14)
         .child(section("Last hour", d ? div().text_size(10.5).text_color(tm.dim).child(`updated ${hhmm(d.at)}`) : null))
         .child(d ? this.graph(d) : div().text_size(12).text_color(tm.dim).child("Waiting for the engine's first sample (about 10 seconds)…"))

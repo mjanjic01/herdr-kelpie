@@ -93,8 +93,9 @@ export class EnvView extends View {
     return v_flex().id("env-root").size_full().p(20).bg(tm.popover).text_color(tm.foreground)
       .child(titleRow("Board setup and notes", closeButton("env-close", () => this.close())))
       .child(h_flex().pt(4).gap(6).min_w(0).text_size(11.5).text_color(tm.dim)
-        .child(div().flex_none().child(b ? (b.machine ?? "This Mac") : "The board's engine has not answered yet."))
+        .child(div().flex_none().child(b ? (b.machine ?? "This computer") : "The board's engine has not answered yet."))
         .when(Boolean(b), (el) => el.child(div().flex_none().child("·")).child(div().min_w(0).truncate().font_family("JetBrains Mono").text_size(11).child(b.folder))))
+      .child(div().pt(10).text_size(12).text_color(tm.muted).child("Settings for every task on this board: this repository on this machine. Every agent on the board gets them on top of its team brief, so put here what is true for this codebase, not for one role."))
       .child(v_flex().id("env-scroll").flex_1().min_h(0).overflow_y_scrollbar().pr(10)
         .child(this.setting("Setup command", "Runs in each new task worktree before its agent starts. Its output goes to setup.log in the task folder.",
           field(this.setup, this.focused === "setup").font_family("JetBrains Mono")))
