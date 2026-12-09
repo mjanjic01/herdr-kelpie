@@ -22,7 +22,7 @@ const when = (ms) => {
 const PR_LINK = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/g;
 export function prLinks(t) {
   const text = [t?.description ?? "", ...(t?.history ?? []).map((h) => h.text ?? ""),
-    ...(t?.runs ?? []).flatMap((r) => [r.result?.summary ?? "", r.blocked ?? ""])].join("\n");
+    ...(t?.runs ?? []).flatMap((r) => [r.result?.summary ?? "", r.blocked ?? "", ...(r.result?.links ?? [])])].join("\n");
   return [...new Set(text.match(PR_LINK) ?? [])];
 }
 const prInfo = {}; // url -> { number, title, state, isDraft, at } or { error, at }
@@ -342,7 +342,7 @@ export class TaskView extends View {
       ? r.result.action === "handoff" ? `→ ${member(r.result.to)?.name ?? r.result.to ?? "?"}` : r.result.action
       : r.ended ? (r.exit ?? "ended") : (STATUS_WORDS[status] ?? "starting");
     return h_flex().items_center().gap(8).h(30).px(8).rounded(6).text_size(11.5).when(i % 2 === 1, (el) => el.bg(tm.surface))
-      .child(div().w(18).text_color(tm.dim).child(`#${i + 1}`))
+      .child(div().flex_none().min_w(18).whitespace_nowrap().text_color(tm.dim).child(`#${i + 1}`))
       .child(memberChip(m, { short: true }))
       .child(div().text_color(tm.dim).child(when(r.started)))
       .child(div().flex_1().min_w(0).truncate().text_color(r.result?.action === "blocked" ? tm.blocked : tm.muted).child(what))
@@ -483,13 +483,24 @@ export class TaskView extends View {
         .children((t.runs ?? []).map((r, i) => this.runRow(t, r, i)))
         .when(!(t.runs ?? []).length, (el) => el.child(div().text_size(12).text_color(tm.dim).child("Nobody has worked on it yet.")))
         .child(section("History"))
-        .children(hist.map((h, i) => {
+        // Folded by default: the count and the newest entry; a click shows them all.
+        .when(hist.length > 0, (el) => el.child(h_flex().id("hist-toggle").gap(6).items_center().py(3).rounded(5).cursor_pointer()
+          .hover((st) => st.bg(tm.hover))
+          .on_click((_e, cx) => { this.histOpen = !this.histOpen; cx.notify(); })
+          .child(svg(`mods/${MOD}/${this.histOpen ? "chevron-down" : "chevron-right"}.svg`).size(11).flex_none().text_color(tm.dim))
+          .child(div().flex_none().text_size(11.5).font_medium().text_color(tm.muted).child(`${hist.length} ${hist.length === 1 ? "entry" : "entries"}`))
+          .when(!this.histOpen, (el) => el.child(div().flex_1().min_w(0).truncate().text_size(11).text_color(tm.dim)
+            .child(`latest ${when(hist[0].at)}: ${String(hist[0].text).replace(/\s*\(full note: [^)\s]+\)$/, "").replace(/\s+/g, " ")}`)))))
+        .when(Boolean(this.histOpen), (el) => el.child(v_flex().pl(17).pt(4)
+          .children(hist.map((h, i) => {
           const who = member(h.member);
           return h_flex().items_start().gap(8).py(4).text_size(11.5)
             .child(div().flex_none().w(36).text_color(tm.dim).child(when(h.at)))
             .child(dot(who ? colorOf(tm, who.color) : tm.dim, 7).mt(5))
-            .child(div().flex_1().min_w(0).text_color(tm.muted).child(h.text));
-        }))
+            .child(div().flex_1().min_w(0).text_color(tm.muted).child(h.note ? h.text.replace(/\s*\(full note: [^)\s]+\)$/, "") : h.text))
+            // A shortened entry: its whole text is a note file in the task folder.
+            .when(Boolean(h.note), (el) => el.child(tiny(`note-${i}`, "Full note", () => openOverlay({ mod: MOD, kind: "dialog", width: 1080, height: 760, props: { view: "files", id: t.id, file: h.note } }))));
+        }))))
         .when(!hist.length, (el) => el.child(div().text_size(12).text_color(tm.dim).child("Nothing yet."))))
       .when(Boolean(picker), (el) => el.child(div().pt(10).child(picker)))
       .child(div().pt(12).child(actions))

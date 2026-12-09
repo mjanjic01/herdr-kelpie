@@ -772,6 +772,15 @@ function load() {
   // An engine from before pins: the spaces that showed a board then keep it.
   pins = st.pins ?? Object.fromEntries(Object.entries(st.spaces ?? {}).filter(([, v]) => !v.taskWorktree && boardById(v.board)).map(([id, v]) => [id, v.board]));
   for (const t of tasks) if (!t.board && t.folder) { t.board = ensureBoard(t.folder).id; dirty = true; }
+  // Long notes from before note files: shortened once, the old file kept aside.
+  if (!DRY && tasks.some((t) => (t.history ?? []).some((h) => !h.note && String(h.text ?? "").length > NOTE_CLIP && !noteRef(h.text))
+    || (t.runs ?? []).some((r) => r.result && !r.result.note && String(r.result.summary ?? "").length > NOTE_CLIP && !noteRef(r.result.summary)))) {
+    const backup = P("tasks.json.before-notes");
+    try { if (!fs.existsSync(backup)) fs.copyFileSync(P("tasks.json"), backup); } catch (e) { log("could not back up tasks.json:", e.message); }
+    let n = 0;
+    for (const t of tasks) { try { if (compactTask(t)) n++; } catch (e) { log("could not shorten the notes of", t.id, e.message); } }
+    if (n) { log(`shortened long notes in ${n} tasks (backup: tasks.json.before-notes)`); dirty = true; }
+  }
 }
 
 const uid = (prefix) => prefix + Math.random().toString(36).slice(2, 8) + Date.now().toString(36);
@@ -845,7 +854,7 @@ function updateTask(id, patch) {
   });
   dirty = true;
 }
-const hist = (t, text, memberId = null) => [...(t.history ?? []), { at: Date.now(), member: memberId, text }];
+const hist = (t, text, memberId = null, extra = {}) => [...(t.history ?? []), { at: Date.now(), member: memberId, text, ...extra }];
 export const activeRun = (t) => [...(t?.runs ?? [])].reverse().find((r) => !r.ended && !r.result) ?? null;
 // A run that no longer belongs to the task: its member is not the assignee any
 // more (an assign, or a hand-off by hand), or the task left In progress for
@@ -867,6 +876,67 @@ export const holdsSlot = (r) => Boolean(r) && !(r.blocked && !r.blockAnswered);
 const busyCount = (board, id) => tasks.filter((t) => t.board === board && activeRun(t)?.member === id && holdsSlot(activeRun(t))).length;
 const hasRoom = (m, board) => Boolean(m) && busyCount(board, m.id) < capacityOf(m);
 const taskDir = (t) => t.dir ?? path.join(TASKS_DIR, t.id);
+
+// ---- long notes ----
+//
+// A hand-off, result or question can be pages long. The task keeps its first
+// NOTE_CLIP characters (in its history, its run's result and later briefs),
+// ending with "(full note: <file>)", and the whole text goes to that file in
+// the task folder. The member a hand-off goes to still reads it whole in its
+// brief ("The hand-off to you"). PR links are kept from the whole text.
+export const NOTE_CLIP = 400;
+const NOTE_REF = /\(full note: ([^)\s]+)\)$/;
+export const noteRef = (text) => String(text ?? "").match(NOTE_REF)?.[1] ?? null;
+export function clipNote(text, file) {
+  const s = String(text ?? "");
+  if (s.length <= NOTE_CLIP || !file || noteRef(s)) return s;
+  let cut = s.slice(0, NOTE_CLIP);
+  const sp = cut.lastIndexOf(" ");
+  if (sp > NOTE_CLIP * 0.6) cut = cut.slice(0, sp);
+  return `${cut.trimEnd()}… (full note: ${file})`;
+}
+export const prUrlsIn = (text) => [...new Set(String(text ?? "").match(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/g) ?? [])];
+function writeNote(t, name, title, text) {
+  writeAtomic(path.join(taskDir(t), name), `# ${title}\n\n${String(text).trim()}\n`);
+  return name;
+}
+// The whole text of a note file, without its title line; null when it is gone.
+function readNote(t, name) {
+  try { return fs.readFileSync(path.join(taskDir(t), name), "utf8").replace(/^# [^\n]*\n\n/, "").trim(); } catch { return null; }
+}
+// The run whose long hand-off gave member `id` the task: the last run with a
+// result, when it handed off to them with a note. Else null.
+export function handoffFor(t, id) {
+  const last = [...(t.runs ?? [])].reverse().find((x) => x.result);
+  return last?.result.action === "handoff" && last.result.to === id && last.result.note ? last : null;
+}
+// Shortens a task's long history entries and run results in place, writing
+// each whole text to a note file with write(t, name, title, text). Entries that
+// already name a note are left alone. True when something changed.
+export function compactTask(t, write = writeNote) {
+  let changed = false;
+  const fullOfRun = new Map();
+  for (const r of t.runs ?? []) {
+    const res = r.result;
+    if (!res || res.note || typeof res.summary !== "string" || res.summary.length <= NOTE_CLIP || noteRef(res.summary)) continue;
+    const name = `notes/${r.id}.${res.action ?? "result"}.md`;
+    write(t, name, `${res.action === "handoff" ? "Hand-off" : "Result"} of run ${r.id}`, res.summary);
+    fullOfRun.set(r.id, { name, text: res.summary });
+    const links = prUrlsIn(res.summary);
+    r.result = { ...res, summary: clipNote(res.summary, name), note: name, ...(links.length ? { links } : {}) };
+    changed = true;
+  }
+  for (const h of t.history ?? []) {
+    if (h.note || typeof h.text !== "string" || h.text.length <= NOTE_CLIP || noteRef(h.text)) continue;
+    // A hand-off or result line repeats its run's summary: it points at the same note.
+    const same = [...fullOfRun.values()].find((x) => h.text.endsWith(x.text));
+    const name = same?.name ?? write(t, `notes/h${Number(h.at || 0).toString(36)}.md`, "History entry", h.text);
+    h.text = clipNote(h.text, name);
+    h.note = name;
+    changed = true;
+  }
+  return changed;
+}
 const resultFile = (t, r) => `${taskDir(t)}/result.${r.id}.json`;
 const workFolder = (t) => t.worktree?.path ?? boardOf(t)?.folder ?? t.folder ?? null;
 
@@ -1040,9 +1110,19 @@ function composeBrief(t, m, dir, folder, result, handover = null) {
   const bs = boardSet(t);
   if (String(bs.envNotes ?? "").trim()) lines.push("# This machine and its other agents", "", String(bs.envNotes).trim(), "");
   if (String(bs.standing ?? "").trim()) lines.push("# Decisions the person already made", "", "Do not ask the person about these again; follow them.", "", String(bs.standing).trim(), "");
+  // The hand-off that gave this member the task, whole, when the history
+  // shortened it: the last run with a result, if it handed off to this member.
+  const given = handoffFor(t, m.id);
+  const givenText = given ? readNote(t, given.result.note) : null;
+  if (givenText) {
+    const from = member(given.member, t);
+    lines.push("# The hand-off to you", "", `From ${from ? `${from.name} (${from.role})` : "the last member"}, ${when(given.ended ?? given.started)}:`, "", givenText, "");
+  }
   if (t.history?.length) {
     lines.push("# History", "");
-    for (const h of t.history.slice(-12)) lines.push(`- ${when(h.at)} ${h.text}`);
+    const recent = t.history.slice(-12);
+    if (recent.some((h) => h.note)) lines.push(`Long entries are shortened. Each one ends with "(full note: <file>)": the whole text is in that file in ${dir}.`, "");
+    for (const h of recent) lines.push(`- ${when(h.at)} ${h.text}`);
     lines.push("");
   }
   lines.push("# How to finish (required)", "");
@@ -1053,7 +1133,7 @@ function composeBrief(t, m, dir, folder, result, handover = null) {
   lines.push('- "done": the whole task is finished and ready for the person to review.');
   lines.push('- "blocked": you need the person. Put your question in "summary" and wait in this terminal for their answer; after it, continue and write the same file again.');
   lines.push("");
-  lines.push(`Write longer notes (plans, findings) as markdown files in ${dir} and name them in "summary". Do not start other agents. Stay in this terminal after writing the result: the person may ask you follow-up questions here. After a hand-off, the board closes this session once it is idle for 15 minutes.`);
+  lines.push(`Keep "summary" to a few sentences. Write longer notes (plans, findings, lists of questions) as markdown files in ${dir} and name them in "summary". A summary over ${NOTE_CLIP} characters is shortened on the board, and the whole text goes to a note file. Do not start other agents. Stay in this terminal after writing the result: the person may ask you follow-up questions here. After a hand-off, the board closes this session once it is idle for 15 minutes.`);
   lines.push("", "If you hit a usage limit, stop there and do not hand off unfinished work: the board either waits for the reset or moves your part to another program. A check that runs for a long time may run in the background: wait for it and read its result before you hand off.");
   return lines.join("\n") + "\n";
 }
@@ -1303,16 +1383,25 @@ function applyResult(taskId, runId, res) {
   const action = ["handoff", "done", "blocked"].includes(res.action) ? res.action : "done";
   const to = action === "handoff" ? member(res.to, t) : null;
   const summary = String(res.summary ?? "").trim() || "(no summary)";
+  // A long text goes whole to a note file; the task keeps its start (see clipNote).
+  const long = summary.length > NOTE_CLIP;
+  const links = prUrlsIn(summary);
   let patch;
   if (action === "blocked") {
     if (r.blocked === summary) return null;
+    // The person's question stays whole on the run and in the card's note.
+    const note = long ? writeNote(t, `notes/${runId}.blocked-${Date.now().toString(36)}.md`, `${who.name} asks`, summary) : null;
     const runs = t.runs.map((x) => (x.id === runId ? { ...x, blocked: summary, blockPaused: false, blockAnswered: false } : x));
-    patch = { runs, attention: `${who.name} needs you: ${summary}`, history: hist(t, `${who.name} is blocked: ${summary}`, who.id) };
+    patch = { runs, attention: `${who.name} needs you: ${summary}`, history: hist(t, `${who.name} is blocked: ${clipNote(summary, note)}`, who.id, note ? { note } : {}) };
   } else {
-    const runs = t.runs.map((x) => (x.id === runId ? { ...x, result: { action, to: to?.id ?? res.to ?? null, summary }, ended: Date.now(), exit: "result" } : x));
-    if (action === "handoff" && !to) patch = { runs, attention: `${who.name} handed off to "${res.to}", who is not on the team`, history: hist(t, `${who.name} tried to hand off to "${res.to}": ${summary}`, who.id) };
-    else if (action === "handoff") patch = { runs, assignee: to.id, column: "doing", attention: null, history: hist(t, `${who.name} → ${to.name}: ${summary}`, who.id) };
-    else patch = { runs, column: "review", attention: null, history: hist(t, `${who.name} finished: ${summary}`, who.id) };
+    const title = action === "handoff" ? `Hand-off: ${who.name} → ${to?.name ?? res.to ?? "?"}` : `${who.name}: ${action}`;
+    const note = long ? writeNote(t, `notes/${runId}.${action}.md`, title, summary) : null;
+    const short = clipNote(summary, note);
+    const extra = note ? { note } : {};
+    const runs = t.runs.map((x) => (x.id === runId ? { ...x, result: { action, to: to?.id ?? res.to ?? null, summary: short, ...extra, ...(links.length ? { links } : {}) }, ended: Date.now(), exit: "result" } : x));
+    if (action === "handoff" && !to) patch = { runs, attention: `${who.name} handed off to "${res.to}", who is not on the team`, history: hist(t, `${who.name} tried to hand off to "${res.to}": ${short}`, who.id, extra) };
+    else if (action === "handoff") patch = { runs, assignee: to.id, column: "doing", attention: null, history: hist(t, `${who.name} → ${to.name}: ${short}`, who.id, extra) };
+    else patch = { runs, column: "review", attention: null, history: hist(t, `${who.name} finished: ${short}`, who.id, extra) };
   }
   updateTask(taskId, { ...patch, updated: Date.now() });
   return { action, who, to, summary };
@@ -2036,7 +2125,7 @@ function closeIdle() {
 // its agents' summaries. Asked of gh in the background, every few minutes.
 const PR_URL = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/(\d+)/g;
 export function prLinksOf(t) {
-  const text = [t.description ?? "", ...(t.runs ?? []).map((r) => r.result?.summary ?? "")].join("\n");
+  const text = [t.description ?? "", ...(t.runs ?? []).flatMap((r) => [r.result?.summary ?? "", ...(r.result?.links ?? [])])].join("\n");
   const seen = new Map();
   for (const m of text.matchAll(PR_URL)) if (!seen.has(m[1])) seen.set(m[1], m[0]);
   return [...seen].map(([n, url]) => ({ number: Number(n), url }));
