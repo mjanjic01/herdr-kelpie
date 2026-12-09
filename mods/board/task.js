@@ -9,7 +9,7 @@ import { MarkdownEditor } from "./mdeditor.js";
 import { TextBlocks } from "./textblock.js";
 import { limitLine } from "./limit.js";
 import { worktreesOf, dropWorktree, closeSpacesIn } from "./worktrees.js";
-import { timelineLayout, waitsOf, span } from "./timeline.js";
+import { timelineLayout, waitsOf, limitsOf, span } from "./timeline.js";
 
 const DROP_HINT = "Drop files onto this dialog to attach them.";
 
@@ -351,7 +351,8 @@ export class TaskView extends View {
     if (!runs.length) return div().text_size(12).text_color(tm.dim).child("Nobody has worked on it yet.");
     const now = Date.now();
     const zoom = Number(settings()?.zoom) || 1;
-    const withWaits = runs.map((r) => ({ ...r, waits: waitsOf(r, t.history) }));
+    const withWaits = runs.map((r) => ({ ...r, waits: waitsOf(r, t.history), limits: limitsOf(r) }));
+    const prog = (r) => knownNow().find((p) => p.key === r.program) ?? null;
     const W = Math.max(240, this.tlWidth ?? 640);
     const l = timelineLayout(withWaits, now, W - 20);
     const BAR = 36, LANE = 44, PADX = 10, PADY = 10;
@@ -375,22 +376,36 @@ export class TaskView extends View {
         // A solid base under the tint: the grid lines do not show through.
         .bg(tm.background).border_1().border_color(on ? color : blocked ? tm.blocked : shade(color, "55"))
         .child(div().absolute().top(0).left(0).size_full().bg(shade(color, on ? "66" : "33")))
-        .tooltip(`${m?.name ?? "?"} · ${stamp(b.start)} to ${going ? "now" : when(b.end)} · ${span(b.end - b.start)}${b.waits.length ? " · waited for you" : ""}`)
+        .tooltip(`${m?.name ?? "?"}${r.program ? ` on ${prog(r)?.name ?? r.program}` : ""} · ${stamp(b.start)} to ${going ? "now" : when(b.end)} · ${span(b.end - b.start)}${b.waits.length ? " · waited for you" : ""}${b.limits.length ? ` · at the ${prog(r)?.name ?? r.program} usage limit` : ""}`)
         .on_click((_e, cx) => { this.tlSel = r.id; cx.notify(); })
         // The time it waited for the person, hatched.
         .children(b.waits.map((wt, i) => div().id(`tl-w-${r.id}-${i}`).absolute().top(0).left(wt.x).w(wt.w).h_full()
           .child(globalThis.window.paint_path(RECT(), Background.pattern_slash(shade(tm.blocked, "55"), 2, 6)).absolute().top(0).left(0).size_full())))
+        // The time at the program's usage limit, hatched grey.
+        .children(b.limits.map((lt, i) => div().id(`tl-l-${r.id}-${i}`).absolute().top(0).left(lt.x).w(lt.w).h_full()
+          .child(globalThis.window.paint_path(RECT(), Background.pattern_slash(shade(tm.muted, "44"), 2, 6)).absolute().top(0).left(0).size_full())))
         .child(div().absolute().left(0).top(0).w(3).h_full().bg(color))
         .when(going, (el) => el.child(div().absolute().right(0).top(0).w(3).h_full().bg(color).loop("opacity", { from: 0.2, to: 1, period: 1400 })))
-        .when(Boolean(label), (el) => el.child(div().absolute().left(9).top(0).right(4).h_full().flex().items_center()
-          .child(div().truncate().text_size(11).font_medium().text_color(tm.foreground).child(label))));
+        .when(Boolean(label) || b.w > 26, (el) => el.child(h_flex().absolute().left(9).top(0).right(4).h_full().gap(5).items_center()
+          .when(b.w > 26 && Boolean(prog(r)), (el) => el.child(programIcon(prog(r), 12)))
+          .when(Boolean(label), (el) => el.child(div().truncate().text_size(11).font_medium().text_color(tm.foreground).child(label)))));
+    });
+    // A run that took over from another at a usage limit: a joint between the two.
+    const at = new Map(l.bars.map((b) => [b.id, b]));
+    const joints = runs.filter((r) => r.takesOver && at.has(r.takesOver) && at.has(r.id)).map((r) => {
+      const a = at.get(r.takesOver), b = at.get(r.id);
+      const x = (a.x + a.w + b.x) / 2;
+      return div().id(`tl-j-${r.id}`).absolute().left(PADX + x - 8).top(PADY + b.lane * LANE + BAR / 2 - 8).size(16).rounded_full()
+        .bg(tm.background).border_1().border_color(tm.muted).flex().items_center().justify_center()
+        .text_size(9).text_color(tm.foreground).child("→")
+        .tooltip(`${member(r.member)?.name ?? "?"} went on with ${prog(r)?.name ?? r.program} at the usage limit`);
     });
     const axis = l.ticks.map((k, i) => div().id(`tl-t-${i}`).absolute().top(2).left(PADX + k.x - 30).w(60).flex().justify_center()
       .text_size(10).text_color(tm.dim).child(i === 0 || new Date(k.at).getDate() !== new Date(l.ticks[i - 1].at).getDate() ? stamp(k.at) : when(k.at)));
     return v_flex().gap(4)
       .child(div().id("tl-track").relative().w_full().h(trackH).rounded(8).bg(tm.background).border_1().border_color(tm.border).overflow_hidden()
         .on_size_change((size, cx) => { const w = Math.floor(size.width / zoom); if (w !== this.tlWidth) { this.tlWidth = w; cx.notify(); } })
-        .children([...grid, ...breaks, ...bars]))
+        .children([...grid, ...breaks, ...bars, ...joints]))
       .child(div().relative().w_full().h(16).children(axis))
       .when(Boolean(sel), (el) => el.child(this.runCard(t, sel, now)));
   }
@@ -407,12 +422,22 @@ export class TaskView extends View {
     const end = r.ended ?? now;
     const res = r.result;
     const waited = waitsOf(r, t.history).reduce((n, [a, b]) => n + ((b ?? end) - a), 0);
-    const what = res ? (res.action === "handoff" ? `Handed off to ${member(res.to)?.name ?? res.to ?? "?"}` : res.action === "done" ? "Finished" : res.action) : r.ended ? `Ended (${r.exit ?? "?"})` : STATUS_WORDS[status] ?? "Starting";
+    const progOf = (x) => knownNow().find((p) => p.key === x?.program)?.name ?? x?.program ?? null;
+    // A run that moved to the member's fallback at a usage limit, and the run that took over.
+    const next = (t.runs ?? []).find((x) => x.takesOver === r.id);
+    const prev = r.takesOver ? (t.runs ?? []).find((x) => x.id === r.takesOver) : null;
+    const reset = r.limit?.until ? ` (reset ${r.limit.until})` : "";
+    const what = res ? (res.action === "handoff" ? `Handed off to ${member(res.to)?.name ?? res.to ?? "?"}` : res.action === "done" ? "Finished" : res.action)
+      : r.exit === "limit-switch" ? `Moved to ${progOf(next) ?? "the fallback program"} at the ${progOf(r) ?? ""} usage limit${reset}`
+      : r.ended ? `Ended (${r.exit ?? "?"})`
+      : r.limit ? `At the ${progOf(r) ?? ""} usage limit${reset}`
+      : STATUS_WORDS[status] ?? "Starting";
     const lines = (t.history ?? []).filter((h) => h.at >= r.started - 1000 && h.at <= end + 5000 && (!h.member || h.member === r.member));
     return v_flex().gap(8).p(12).rounded(9).border_1().border_color(tm.border).bg(tm.surface)
       .child(h_flex().gap(10).items_center()
         .child(div().text_size(11).text_color(tm.dim).child(`#${i + 1}`))
         .child(memberChip(m, { short: true }))
+        .when(Boolean(progOf(r)), (el) => el.child(div().text_size(11.5).text_color(tm.dim).child(progOf(r))))
         .child(div().text_size(11.5).text_color(tm.muted).child(`${stamp(r.started)} to ${r.ended ? when(r.ended) : "now"} · ${span(end - r.started)}${waited > 30000 ? ` (waited ${span(waited)} for you)` : ""}`))
         .when(Boolean(status), (el) => el.child(statusGlyph(status, 10)))
         .when(Boolean(r.background) && !pane && reach, (el) => el.child(div().text_size(10.5).text_color(tm.dim).child("background")))
@@ -426,7 +451,10 @@ export class TaskView extends View {
       .child(h_flex().gap(8).items_start()
         .child(div().flex_1().min_w(0).text_size(12).text_color(res?.action === "blocked" ? tm.blocked : tm.foreground)
           .child(`${what}${res?.summary ? `: ${res.summary.replace(NOTE_TAIL, "")}` : ""}`))
-        .when(Boolean(res?.note), (el) => el.child(tiny(`tl-note-${r.id}`, "Full note", () => openOverlay({ mod: MOD, kind: "dialog", width: 1080, height: 760, props: { view: "files", id: t.id, file: res.note } })))))
+        .when(Boolean(res?.note), (el) => el.child(tiny(`tl-note-${r.id}`, "Full note", () => openOverlay({ mod: MOD, kind: "dialog", width: 1080, height: 760, props: { view: "files", id: t.id, file: res.note } }))))
+        // The handover the engine wrote for the run that took over.
+        .when(r.exit === "limit-switch" || Boolean(prev), (el) => el.child(tiny(`tl-ho-${r.id}`, "Handover", () => openOverlay({ mod: MOD, kind: "dialog", width: 1080, height: 760, props: { view: "files", id: t.id, file: `handover.${prev ? prev.id : r.id}.md` } })))))
+      .when(Boolean(prev), (el) => el.child(div().text_size(11.5).text_color(tm.muted).child(`Took over from ${progOf(prev) ?? "the first program"} at its usage limit, with the handover of run #${(t.runs ?? []).indexOf(prev) + 1}.`)))
       .when(lines.length > 0, (el) => el.child(v_flex().gap(3).pt(6).border_t(1).border_color(tm.border)
         .children(lines.map((h, k) => h_flex().id(`tl-h-${k}`).gap(8).items_start().text_size(11)
           .child(div().flex_none().w(36).text_color(tm.dim).child(when(h.at)))

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { timelineLayout, waitsOf, span, GAP_CUT } from "./timeline.js";
+import { timelineLayout, waitsOf, limitsOf, span, GAP_CUT } from "./timeline.js";
 
 const MIN = 60000;
 const T0 = Date.parse("2026-12-09T09:00:00Z");
@@ -53,4 +53,16 @@ test("durations read short", () => {
   assert.equal(span(12 * MIN), "12 min");
   assert.equal(span(185 * MIN), "3 h 5 min");
   assert.equal(span(52 * 60 * MIN), "2 d 4 h");
+});
+
+test("a run at its usage limit: the time from the limit to the move", () => {
+  const first = { id: "r1", member: "ana", program: "claude", started: T0, ended: T0 + 20 * MIN, exit: "limit-switch", limit: { seen: T0 + 12 * MIN, until: "3pm" } };
+  const second = { id: "r2", member: "ana", program: "codex", started: T0 + 20 * MIN, ended: T0 + 30 * MIN, takesOver: "r1" };
+  assert.deepEqual(limitsOf(first), [[T0 + 12 * MIN, T0 + 20 * MIN]]);
+  assert.deepEqual(limitsOf(second), []);
+  const l = timelineLayout([{ ...first, limits: limitsOf(first) }, second], T0, 400);
+  const lim = l.bars[0].limits[0];
+  // About the last 8 of 20 minutes.
+  assert.ok(lim.x > l.bars[0].w * 0.5 && lim.x + lim.w <= l.bars[0].w + 1);
+  assert.ok(l.bars[1].x >= l.bars[0].x + l.bars[0].w);
 });

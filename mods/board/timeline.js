@@ -10,11 +10,13 @@ const MIN_PX = 10;
 const SEP_PX = 3;
 const TICK_STEPS = [5, 10, 15, 30, 60, 120, 240, 480].map((m) => m * 60000);
 
-// runs: [{ id, started, ended?, waits?: [[from, to]] }]; now: the end of a run
-// still going. Returns { bars: [{ id, x, w, lane, start, end, waits: [{ x, w }] }],
+// runs: [{ id, started, ended?, waits?: [[from, to]], limits?: [[from, to]] }];
+// now: the end of a run still going. waits: the person was asked; limits: the
+// program was at its usage limit. Returns
+// { bars: [{ id, x, w, lane, start, end, waits: [{ x, w }], limits: [{ x, w }] }],
 // breaks: [{ x, w, ms }], ticks: [{ x, at }], lanes, width } in px across `width`.
 export function timelineLayout(runs, now, width, { breakPx = 40 } = {}) {
-  const items = runs.filter((r) => r.started).map((r) => ({ id: r.id, start: r.started, end: Math.max(r.started + 1000, r.ended ?? now), waits: r.waits ?? [] }))
+  const items = runs.filter((r) => r.started).map((r) => ({ id: r.id, start: r.started, end: Math.max(r.started + 1000, r.ended ?? now), waits: r.waits ?? [], limits: r.limits ?? [] }))
     .sort((a, b) => a.start - b.start);
   if (!items.length) return { bars: [], breaks: [], ticks: [], lanes: 0, width };
   // Blocks of time with no long wait inside.
@@ -46,8 +48,8 @@ export function timelineLayout(runs, now, width, { breakPx = 40 } = {}) {
     const x0 = x(it.start);
     const x1 = x(it.end) - SEP_PX;
     const at = (t) => Math.min(x1, Math.max(x0, x(t, false)));
-    const waits = it.waits.map(([a, b]) => ({ x: at(a) - x0, w: at(b ?? it.end) - at(a) })).filter((wt) => wt.w > 1);
-    return { id: it.id, x: x0, w: Math.max(MIN_PX, x1 - x0), lane, start: it.start, end: it.end, waits };
+    const spans = (list) => list.map(([a, b]) => ({ x: at(a) - x0, w: at(b ?? it.end) - at(a) })).filter((wt) => wt.w > 1);
+    return { id: it.id, x: x0, w: Math.max(MIN_PX, x1 - x0), lane, start: it.start, end: it.end, waits: spans(it.waits), limits: spans(it.limits) };
   });
   const breaks = blocks.slice(1).map((b, i) => ({ x: x(b.start) - breakPx, w: breakPx, ms: b.start - blocks[i].end }));
   // Ticks at round times, far enough apart for a label.
@@ -73,6 +75,14 @@ export function waitsOf(run, history) {
     out.push([h.at, answer?.at ?? run.ended ?? null]);
   }
   return out;
+}
+
+// The time a run sat at its program's usage limit: from when the engine saw it
+// to the run's end (the move to the fallback, or the reset), else to now.
+export function limitsOf(run) {
+  const seen = run.limit?.seen;
+  if (!seen || seen < run.started) return [];
+  return [[seen, run.ended ?? null]];
 }
 
 // "45s", "12 min", "3 h 5 min", "2 d 4 h".
