@@ -37,3 +37,22 @@ export function clip(text, max) {
   const cut = s.lastIndexOf(" ", max);
   return s.slice(0, cut > max / 2 ? cut : max).trimEnd() + "…";
 }
+
+// A board event as a short notification: { title, body, timeout }. A hand-off
+// names only the task; "ready for review" needs no body; a warning keeps the
+// task and the first sentence of what it says. The full text stays on the card.
+export function toastOf(e) {
+  const level = e?.level ?? "info";
+  const title = String(e?.title ?? "");
+  const body = String(e?.body ?? "").replace(/\s+/g, " ").trim();
+  const [task, ...rest] = body.split(": ");
+  const said = rest.join(": ");
+  const sentence = (s, max) => { const one = s.split(/(?<=[.?!])\s/)[0]; return clip(one, max); };
+  let short;
+  if (/ → /.test(title)) short = task;
+  else if (/: ready for review$/.test(title)) short = "";
+  else if (level === "warning" && said) short = `${task}: ${sentence(said, 90)}`;
+  else short = clip(body, 120);
+  const timeout = level === "warning" || level === "error" ? 10000 : level === "success" ? 6000 : 5000;
+  return { title, body: short, timeout };
+}

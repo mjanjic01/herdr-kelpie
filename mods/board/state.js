@@ -11,6 +11,7 @@
 import { shared, setShared, spaces as spacesNow, panes as panesNow, machines, exec, appHome, readTextFile, knownAgents, notify, run, focused, window, playSound } from "herdr";
 import * as fs from "fs/promises";
 import { osOf, serviceHint, UNIT, systemdUnit, LINUX_SERVICE, PICK_LINUX } from "./platform.js"; // Linux (LINUX.md)
+import { toastOf } from "./note.js";
 import { parseCodexCatalog, claudeAliases } from "./models.js";
 
 export const MOD = "board";
@@ -741,7 +742,9 @@ function toasts(all) {
     if (seen[k] === undefined) continue;
     for (const e of fresh.slice(-4)) {
       const terminal = e.terminal ? qual(k || null, e.terminal) : null;
-      notify({ title: e.title, body: e.body, level: e.level ?? "info", timeout: 8000, ...(terminal ? { action: { name: "terminal.peek", args: { terminal } } } : {}) });
+      // Short: the card and the task window keep the full text.
+      const short = toastOf(e);
+      notify({ title: short.title, body: short.body, level: e.level ?? "info", timeout: short.timeout, ...(terminal ? { action: { name: "terminal.peek", args: { terminal } } } : {}) });
       if (e.sound) playSound(e.sound);
     }
   }

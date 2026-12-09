@@ -1,7 +1,7 @@
 // node --test mods/board/note.test.js
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { noteOf, plain, clip } from "./note.js";
+import { noteOf, plain, clip, toastOf } from "./note.js";
 
 const running = (blocked) => [{ id: "r1", blocked }];
 
@@ -46,4 +46,15 @@ test("clip: cuts at a space, hard cut without one", () => {
   assert.equal(clip("one two three", 8), "one two…");
   assert.equal(clip("short", 8), "short");
   assert.equal(clip("x".repeat(20), 8), "xxxxxxxx…");
+});
+
+test("board events as short notifications", () => {
+  const hand = toastOf({ level: "info", title: "Ana → Bo", body: "Undo after deleting a todo: [PLAN FINAL] A very long plan summary. With more. ".repeat(4) });
+  assert.equal(hand.body, "Undo after deleting a todo");
+  assert.equal(hand.timeout, 5000);
+  assert.equal(toastOf({ level: "success", title: "Undo: ready for review", body: "Tested everything by hand." }).body, "");
+  const need = toastOf({ level: "warning", title: "Ana needs you", body: "Undo: Should Undo also bring back a todo deleted with Clear completed? I need to know before the plan." });
+  assert.equal(need.body, "Undo: Should Undo also bring back a todo deleted with Clear completed?");
+  assert.equal(need.timeout, 10000);
+  assert.ok(toastOf({ level: "info", title: "x", body: "y ".repeat(200) }).body.length <= 121);
 });
