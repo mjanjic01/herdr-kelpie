@@ -1,6 +1,6 @@
 // One task as a dialog: a form for a new or edited task, else its details,
 // history, runs and the actions the person takes on it.
-import { View, div, svg } from "gpui-kit";
+import { View, div, svg, PathBuilder, Background } from "gpui-kit";
 import { v_flex, h_flex, InputState, TextView } from "gpui-base";
 import { theme, spaces, props, closeOverlay, openOverlay, run, exec, settings, notify } from "herdr";
 import { boardMates, depsOpen, DEP_DONE, depLoops, MOD, unblockInTab, COLUMNS, tasks, task, team, member, column, activeRun, liveStatus, runStatus, runLimit, updateTask, newTask, removeTask, removeTaskDir, where, launch, restart, endRun, tidy, goTo, paneOf, isLive, leftOver, nudge, reply, place, taskDir, knownNow, programs, ago, uid, attachments, copyIn, attach, detach, filesDir, pickFiles, openFile, removeWorktree, ctxOfTask, boardOfSpace, fileOf, homeNow, attachmentSrc } from "./state.js";
@@ -9,6 +9,7 @@ import { MarkdownEditor } from "./mdeditor.js";
 import { TextBlocks } from "./textblock.js";
 import { limitLine } from "./limit.js";
 import { worktreesOf, dropWorktree, closeSpacesIn } from "./worktrees.js";
+import { timelineLayout, waitsOf, span } from "./timeline.js";
 
 const DROP_HINT = "Drop files onto this dialog to attach them.";
 
@@ -16,6 +17,14 @@ const when = (ms) => {
   const d = new Date(ms);
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 };
+
+// A time with its day when it is not today: "14:05", "8.12. 14:05".
+const stamp = (ms) => {
+  const d = new Date(ms);
+  const today = new Date().toDateString() === d.toDateString();
+  return today ? when(ms) : `${d.getDate()}.${d.getMonth() + 1}. ${when(ms)}`;
+};
+const NOTE_TAIL = /\s*\(full note: [^)\s]+\)$/;
 
 // Pull requests a task's agents opened: GitHub PR links in its description,
 // history and results, with each PR's title and state from `gh` (cached a minute).
@@ -330,30 +339,98 @@ export class TaskView extends View {
 
   // ---- the details ----
 
-  runRow(t, r, i) {
+  // ---- the timeline ----
+
+  // Each run as a bar from its start to its result, left to right, in its
+  // member's color, the time it waited for the person hatched; long waits
+  // between runs are cut to a short break. A click on a bar shows that run
+  // below: when and how long, its result, its history, and its session.
+  timeline(t) {
+    const tm = theme();
+    const runs = t.runs ?? [];
+    if (!runs.length) return div().text_size(12).text_color(tm.dim).child("Nobody has worked on it yet.");
+    const now = Date.now();
+    const zoom = Number(settings()?.zoom) || 1;
+    const withWaits = runs.map((r) => ({ ...r, waits: waitsOf(r, t.history) }));
+    const W = Math.max(240, this.tlWidth ?? 640);
+    const l = timelineLayout(withWaits, now, W - 20);
+    const BAR = 36, LANE = 44, PADX = 10, PADY = 10;
+    const trackH = l.lanes * LANE - (LANE - BAR) + PADY * 2;
+    const byId = new Map(runs.map((r) => [r.id, r]));
+    const sel = byId.get(this.tlSel) ?? activeRun(t) ?? runs.at(-1);
+    const shade = (c, a) => (/^#[0-9a-f]{6}$/i.test(c ?? "") ? `${c}${a}` : c);
+    const RECT = () => PathBuilder.fill().move_to("0%", "0%").line_to("100%", "0%").line_to("100%", "100%").line_to("0%", "100%").close().build();
+    const grid = l.ticks.map((k, i) => div().id(`tl-grid-${i}`).absolute().left(PADX + k.x).top(0).w(1).h(trackH).bg(shade(tm.border, "88")));
+    const breaks = l.breaks.map((k, i) => div().id(`tl-brk-${i}`).absolute().left(PADX + k.x).top(0).w(k.w).h(trackH).flex().items_center().justify_center()
+      .child(div().text_size(10).text_color(tm.dim).child(span(k.ms))));
+    const bars = l.bars.map((b) => {
+      const r = byId.get(b.id);
+      const m = member(r.member);
+      const color = colorOf(tm, m?.color);
+      const going = !r.ended;
+      const blocked = going && runStatus(r) === "blocked";
+      const on = sel?.id === r.id;
+      const label = b.w > 92 ? `${m?.name ?? "?"} · ${span(b.end - b.start)}` : b.w > 38 ? (m?.name ?? "?") : "";
+      return div().id(`tl-${r.id}`).absolute().left(PADX + b.x).top(PADY + b.lane * LANE).w(b.w).h(BAR).rounded(6).overflow_hidden().cursor_pointer()
+        // A solid base under the tint: the grid lines do not show through.
+        .bg(tm.background).border_1().border_color(on ? color : blocked ? tm.blocked : shade(color, "55"))
+        .child(div().absolute().top(0).left(0).size_full().bg(shade(color, on ? "66" : "33")))
+        .tooltip(`${m?.name ?? "?"} · ${stamp(b.start)} to ${going ? "now" : when(b.end)} · ${span(b.end - b.start)}${b.waits.length ? " · waited for you" : ""}`)
+        .on_click((_e, cx) => { this.tlSel = r.id; cx.notify(); })
+        // The time it waited for the person, hatched.
+        .children(b.waits.map((wt, i) => div().id(`tl-w-${r.id}-${i}`).absolute().top(0).left(wt.x).w(wt.w).h_full()
+          .child(globalThis.window.paint_path(RECT(), Background.pattern_slash(shade(tm.blocked, "55"), 2, 6)).absolute().top(0).left(0).size_full())))
+        .child(div().absolute().left(0).top(0).w(3).h_full().bg(color))
+        .when(going, (el) => el.child(div().absolute().right(0).top(0).w(3).h_full().bg(color).loop("opacity", { from: 0.2, to: 1, period: 1400 })))
+        .when(Boolean(label), (el) => el.child(div().absolute().left(9).top(0).right(4).h_full().flex().items_center()
+          .child(div().truncate().text_size(11).font_medium().text_color(tm.foreground).child(label))));
+    });
+    const axis = l.ticks.map((k, i) => div().id(`tl-t-${i}`).absolute().top(2).left(PADX + k.x - 30).w(60).flex().justify_center()
+      .text_size(10).text_color(tm.dim).child(i === 0 || new Date(k.at).getDate() !== new Date(l.ticks[i - 1].at).getDate() ? stamp(k.at) : when(k.at)));
+    return v_flex().gap(4)
+      .child(div().id("tl-track").relative().w_full().h(trackH).rounded(8).bg(tm.background).border_1().border_color(tm.border).overflow_hidden()
+        .on_size_change((size, cx) => { const w = Math.floor(size.width / zoom); if (w !== this.tlWidth) { this.tlWidth = w; cx.notify(); } })
+        .children([...grid, ...breaks, ...bars]))
+      .child(div().relative().w_full().h(16).children(axis))
+      .when(Boolean(sel), (el) => el.child(this.runCard(t, sel, now)));
+  }
+
+  // One run from the timeline: who, when and how long, what it ended with, its
+  // history lines, and what can be done with its session.
+  runCard(t, r, now) {
     const tm = theme();
     const m = member(r.member);
+    const i = (t.runs ?? []).indexOf(r);
     const status = r.ended ? null : runStatus(r);
     const pane = paneOf(r);
-    const live = isLive(r);
-    // A live terminal: running, or ended and waiting for follow-up questions.
-    const reach = live && !r.closed;
-    const what = r.result
-      ? r.result.action === "handoff" ? `→ ${member(r.result.to)?.name ?? r.result.to ?? "?"}` : r.result.action
-      : r.ended ? (r.exit ?? "ended") : (STATUS_WORDS[status] ?? "starting");
-    return h_flex().items_center().gap(8).h(30).px(8).rounded(6).text_size(11.5).when(i % 2 === 1, (el) => el.bg(tm.surface))
-      .child(div().flex_none().min_w(18).whitespace_nowrap().text_color(tm.dim).child(`#${i + 1}`))
-      .child(memberChip(m, { short: true }))
-      .child(div().text_color(tm.dim).child(when(r.started)))
-      .child(div().flex_1().min_w(0).truncate().text_color(r.result?.action === "blocked" ? tm.blocked : tm.muted).child(what))
-      .when(Boolean(r.background) && !pane && reach, (el) => el.child(div().text_size(10.5).text_color(tm.dim).child("background")))
-      .when(Boolean(status), (el) => el.child(statusGlyph(status, 10)))
-      .when(reach, (el) => el
-        .child(tiny(`peek-${r.id}`, "Peek", () => run("terminal.peek", { terminal: r.terminal })))
-        .child(tiny(`go-${r.id}`, pane ? "Go to" : "Open as tab", () => { this.close(); goTo(r, `${t.title} · ${m?.name ?? "run"}`, t); })))
-      .when(reach && !r.ended, (el) => el
-        .child(tiny(`stop-${r.id}`, "Stop", (_e, cx) => this.run(cx, () => endRun(t.id, r.id, "stopped")), { danger: true })))
-      .when(!reach && !r.background && Boolean(r.tab) && Boolean(r.ended), (el) => el.child(tiny(`go-${r.id}`, "Open tab", () => { this.close(); goTo(r); })));
+    const reach = isLive(r) && !r.closed;
+    const end = r.ended ?? now;
+    const res = r.result;
+    const waited = waitsOf(r, t.history).reduce((n, [a, b]) => n + ((b ?? end) - a), 0);
+    const what = res ? (res.action === "handoff" ? `Handed off to ${member(res.to)?.name ?? res.to ?? "?"}` : res.action === "done" ? "Finished" : res.action) : r.ended ? `Ended (${r.exit ?? "?"})` : STATUS_WORDS[status] ?? "Starting";
+    const lines = (t.history ?? []).filter((h) => h.at >= r.started - 1000 && h.at <= end + 5000 && (!h.member || h.member === r.member));
+    return v_flex().gap(8).p(12).rounded(9).border_1().border_color(tm.border).bg(tm.surface)
+      .child(h_flex().gap(10).items_center()
+        .child(div().text_size(11).text_color(tm.dim).child(`#${i + 1}`))
+        .child(memberChip(m, { short: true }))
+        .child(div().text_size(11.5).text_color(tm.muted).child(`${stamp(r.started)} to ${r.ended ? when(r.ended) : "now"} · ${span(end - r.started)}${waited > 30000 ? ` (waited ${span(waited)} for you)` : ""}`))
+        .when(Boolean(status), (el) => el.child(statusGlyph(status, 10)))
+        .when(Boolean(r.background) && !pane && reach, (el) => el.child(div().text_size(10.5).text_color(tm.dim).child("background")))
+        .child(div().flex_1())
+        .when(reach, (el) => el
+          .child(tiny(`tl-peek-${r.id}`, "Peek", () => run("terminal.peek", { terminal: r.terminal })))
+          .child(tiny(`tl-go-${r.id}`, pane ? "Go to" : "Open as tab", () => { this.close(); goTo(r, `${t.title} · ${m?.name ?? "run"}`, t); })))
+        .when(reach && !r.ended, (el) => el.child(tiny(`tl-stop-${r.id}`, "Stop", (_e, cx) => this.run(cx, () => endRun(t.id, r.id, "stopped")), { danger: true })))
+        .when(!reach && !r.background && Boolean(r.tab) && Boolean(r.ended), (el) => el.child(tiny(`tl-tab-${r.id}`, "Open tab", () => { this.close(); goTo(r); })))
+        .when(!reach && !(Boolean(r.tab) && Boolean(r.ended) && !r.background), (el) => el.child(div().text_size(11).text_color(tm.dim).child("Session closed"))))
+      .child(h_flex().gap(8).items_start()
+        .child(div().flex_1().min_w(0).text_size(12).text_color(res?.action === "blocked" ? tm.blocked : tm.foreground)
+          .child(`${what}${res?.summary ? `: ${res.summary.replace(NOTE_TAIL, "")}` : ""}`))
+        .when(Boolean(res?.note), (el) => el.child(tiny(`tl-note-${r.id}`, "Full note", () => openOverlay({ mod: MOD, kind: "dialog", width: 1080, height: 760, props: { view: "files", id: t.id, file: res.note } })))))
+      .when(lines.length > 0, (el) => el.child(v_flex().gap(3).pt(6).border_t(1).border_color(tm.border)
+        .children(lines.map((h, k) => h_flex().id(`tl-h-${k}`).gap(8).items_start().text_size(11)
+          .child(div().flex_none().w(36).text_color(tm.dim).child(when(h.at)))
+          .child(div().flex_1().min_w(0).text_color(tm.muted).child(String(h.text).replace(NOTE_TAIL, "")))))));
   }
 
   prList(t) {
@@ -480,8 +557,7 @@ export class TaskView extends View {
         .when(Boolean(t.worktree?.path), (el) => el.child(h_flex().items_center().gap(8).pb(6).text_size(11.5)
           .child(div().flex_1().min_w(0).truncate().text_color(tm.muted).child(`⎇ ${t.worktree.branch} · ${t.machine ? `${t.machine}:` : ""}${t.worktree.path}`))
           .when(!active, (el) => el.child(tiny("wt-remove", "Remove worktree", (_e, cx) => this.run(cx, () => removeWorktree(task(t.id))))))))
-        .children((t.runs ?? []).map((r, i) => this.runRow(t, r, i)))
-        .when(!(t.runs ?? []).length, (el) => el.child(div().text_size(12).text_color(tm.dim).child("Nobody has worked on it yet.")))
+        .child(this.timeline(t))
         .child(section("History"))
         // Folded by default: the count and the newest entry; a click shows them all.
         .when(hist.length > 0, (el) => el.child(h_flex().id("hist-toggle").gap(6).items_center().py(3).rounded(5).cursor_pointer()

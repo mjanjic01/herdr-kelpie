@@ -1,7 +1,7 @@
 // A text block the person can copy and view as source: the rendered markdown,
 // or the same text in a read-only editor where a selection stays visible.
 // Each block (the note, the description) has its own Source toggle.
-import { div } from "gpui-kit";
+import { div, PathBuilder, Background } from "gpui-kit";
 import { v_flex, h_flex, TextView, Editor, EditorState } from "gpui-base";
 import { theme, settings } from "herdr";
 import { tiny } from "./ui.js";
@@ -12,6 +12,7 @@ export class TextBlocks {
     this.source = { note: false, desc: false };
     this.editors = {};
     this.copied = null; // the Copy button that says "Copied" now
+    this.descOpen = false; // a long description shows whole
   }
 
   copyButton(id, text) {
@@ -79,11 +80,24 @@ export class TextBlocks {
     return h_flex().items_center().gap(6).child(this.copyButton("copy-desc", t.description)).child(this.sourceButton("desc", t.description));
   }
 
+  // A long description shows its start, fading out, with a button for the rest.
+  // Source always shows it whole.
   descBox(t) {
     const tm = theme();
-    return t.description?.trim()
-      ? div().p(10).rounded(7).bg(tm.surface).text_size(12.5).child(this.block("desc", t.id, t.description))
-      : div().text_size(12).text_color(tm.dim).child("No description.");
+    const text = t.description?.trim();
+    if (!text) return div().text_size(12).text_color(tm.dim).child("No description.");
+    const long = text.length > 700 || text.split("\n").length > 12;
+    const folded = long && !this.descOpen && !this.showing("desc", t.description);
+    const box = div().relative().p(10).rounded(7).bg(tm.surface).text_size(12.5)
+      .when(folded, (el) => el.max_h(190).overflow_hidden())
+      .child(this.block("desc", t.id, t.description))
+      .when(folded, (el) => el.child(div().absolute().left(0).right(0).bottom(0).h(56)
+        .child(globalThis.window.paint_path(
+          PathBuilder.fill().move_to("0%", "0%").line_to("100%", "0%").line_to("100%", "100%").line_to("0%", "100%").close().build(),
+          Background.linear_gradient(180, `${tm.surface}00`, tm.surface)).absolute().top(0).left(0).size_full())));
+    if (!long) return box;
+    return v_flex().gap(6).child(box)
+      .child(h_flex().child(tiny("desc-more", this.descOpen ? "Show less" : "Show full description", (_e, cx) => { this.descOpen = !this.descOpen; cx.notify(); })));
   }
 
   // The agent's question: who needs you, then the summary rendered.

@@ -1,0 +1,56 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { timelineLayout, waitsOf, span, GAP_CUT } from "./timeline.js";
+
+const MIN = 60000;
+const T0 = Date.parse("2026-12-09T09:00:00Z");
+
+test("bars never overlap, however short the runs", () => {
+  // Like task kcf169pmxfzexuw: one-minute runs right before long ones.
+  const runs = [
+    { id: "a", started: T0, ended: T0 + MIN },
+    { id: "b", started: T0 + MIN, ended: T0 + 20 * MIN },
+    { id: "c", started: T0 + 20 * MIN, ended: T0 + 21 * MIN },
+    { id: "d", started: T0 + 21 * MIN },
+  ];
+  const l = timelineLayout(runs, T0 + 22 * MIN, 500);
+  for (let i = 1; i < l.bars.length; i++) assert.ok(l.bars[i].x >= l.bars[i - 1].x + l.bars[i - 1].w, `bar ${i} overlaps`);
+  assert.ok(l.bars.every((b) => b.w >= 10));
+  assert.ok(Math.abs(l.bars.at(-1).x + l.bars.at(-1).w - 497) < 1);
+});
+
+test("a long wait becomes a break; overlapping runs get their own lane", () => {
+  const l = timelineLayout([
+    { id: "a", started: T0, ended: T0 + 30 * MIN },
+    { id: "b", started: T0 + 10 * MIN, ended: T0 + 40 * MIN },
+    { id: "c", started: T0 + 14 * 60 * MIN, ended: T0 + 15 * 60 * MIN },
+  ], T0, 600);
+  assert.equal(l.lanes, 2);
+  assert.equal(l.bars[1].lane, 1);
+  assert.equal(l.breaks.length, 1);
+  assert.equal(l.breaks[0].ms, 14 * 60 * MIN - 40 * MIN);
+  assert.ok(l.ticks.length >= 2);
+  assert.deepEqual(timelineLayout([], T0, 300).bars, []);
+  assert.equal(timelineLayout([{ id: "x", started: T0, ended: T0 + MIN }, { id: "y", started: T0 + MIN + GAP_CUT, ended: T0 + 2 * MIN + GAP_CUT }], T0, 300).breaks.length, 0);
+});
+
+test("waiting for the person: from the question to the answer", () => {
+  const run = { member: "ana", started: T0, ended: T0 + 10 * MIN };
+  const history = [
+    { at: T0, member: "ana", text: "Ana (Planner) started" },
+    { at: T0 + MIN, member: "ana", text: "Ana is blocked: which way?" },
+    { at: T0 + 2 * MIN, member: "bo", text: "Closed Bo's idle session" },
+    { at: T0 + 9 * MIN, member: null, text: "You: this way" },
+  ];
+  assert.deepEqual(waitsOf(run, history), [[T0 + MIN, T0 + 9 * MIN]]);
+  const l = timelineLayout([{ id: "r", ...run, waits: waitsOf(run, history) }], T0, 400);
+  const w = l.bars[0].waits[0];
+  assert.ok(w.w > l.bars[0].w * 0.7 && w.x > 0);
+});
+
+test("durations read short", () => {
+  assert.equal(span(20000), "20s");
+  assert.equal(span(12 * MIN), "12 min");
+  assert.equal(span(185 * MIN), "3 h 5 min");
+  assert.equal(span(52 * 60 * MIN), "2 d 4 h");
+});
