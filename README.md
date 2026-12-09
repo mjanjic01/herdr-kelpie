@@ -25,6 +25,12 @@ Kelpie is a software factory for coding agents in the [Herdr](https://herdr.dev)
    - as a tab in a space: `herdr-app do tab.new --name Board --space <space id> --mod board --props '{"space":"<space id>"}'`.
 3. The first time a board opens, it installs a small engine on this Mac, and on every Mac that Herdr is connected to. The engine starts the agents. A new engine comes with a "Starter" team: a Planner, a Builder and a Reviewer. Edit them, or make your own teams in "Teams…" in the board's menu.
 
+A Board tab has no program, so Herdr's tab bar shows no icon for it. To show the Kelpie dog (`mods/board/kelpie-head.png`), duplicate the tab bar mod (`herdr-app do mod.clone --name sheet-tabs --as my-sheet-tabs`) and use it in your own layout (`herdr-app do layout.clone --name main --as my-main`, then set the tabs block's `content.mod` to `my-sheet-tabs`). In the copy, change both lines that read `const program = lead?.program;` to:
+
+```js
+const program = lead?.program ?? (lead?.mod === "board" ? { icon: "mods/board/kelpie-head.png", tint: false } : null);
+```
+
 You need macOS, Node, git and a coding agent's command-line program on each Mac that runs agents.
 
 It runs on Linux too, with a systemd user instance and `secret-tool` for secrets: see [LINUX.md](LINUX.md).
