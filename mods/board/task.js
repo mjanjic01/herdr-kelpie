@@ -9,7 +9,7 @@ import { MarkdownEditor } from "./mdeditor.js";
 import { TextBlocks } from "./textblock.js";
 import { limitLine } from "./limit.js";
 import { worktreesOf, dropWorktree, closeSpacesIn } from "./worktrees.js";
-import { timelineLayout, waitsOf, limitsOf, span } from "./timeline.js";
+import { timelineLayout, waitsOf, limitsOf, gapsOf, gapKind, span } from "./timeline.js";
 
 const DROP_HINT = "Drop files onto this dialog to attach them.";
 
@@ -363,9 +363,10 @@ export class TaskView extends View {
     const W = Math.max(240, this.tlWidth ?? 640);
     // Many short runs: too narrow for names, so one thin row per member instead.
     if (runs.length > 12 || (W - 20) / runs.length < 52) return this.compactTimeline(t, runs, withWaits, now, W);
-    const l = timelineLayout(withWaits, now, W - 20);
+    const l = timelineLayout(withWaits, now, W - 20, { gaps: gapsOf(t.runs ?? [], t.history) });
     const BAR = 36, LANE = 44, PADX = 10, PADY = 10;
     const trackH = l.lanes * LANE - (LANE - BAR) + PADY * 2;
+    const gapBands = l.gaps.map((g, i) => this.gapBand(g, i, PADX + g.x, PADY, g.w, trackH - PADY * 2, true));
     const byId = new Map(runs.map((r) => [r.id, r]));
     const sel = byId.get(this.tlSel) ?? activeRun(t) ?? runs.at(-1);
     const shade = (c, a) => (/^#[0-9a-f]{6}$/i.test(c ?? "") ? `${c}${a}` : c);
@@ -418,7 +419,7 @@ export class TaskView extends View {
         .child(v_flex().flex_1().min_w(0).gap(4)
           .child(div().id("tl-track").relative().w_full().h(trackH).rounded(8).bg(tm.background).border_1().border_color(tm.border).overflow_hidden()
             .on_size_change((size, cx) => { const w = Math.floor(size.width / zoom); if (w !== this.tlWidth) { this.tlWidth = w; cx.notify(); } })
-            .children([...grid, ...breaks, ...bars, ...joints]))
+            .children([...grid, ...breaks, ...gapBands, ...bars, ...joints]))
           .child(div().relative().w_full().h(16).children(axis))))
       .when(Boolean(sel), (el) => el.child(sel.waiting ? this.waitCard(t, sel, now) : this.runCard(t, sel, now)));
   }
@@ -429,7 +430,7 @@ export class TaskView extends View {
     const tm = theme();
     const zoom = Number(settings()?.zoom) || 1;
     const NAMES = 64, BAR = 10, ROW = 16, PADX = 8, PADY = 8;
-    const l = timelineLayout(withWaits, now, Math.max(120, W - NAMES - PADX * 2 - 2), { breakPx: 26 });
+    const l = timelineLayout(withWaits, now, Math.max(120, W - NAMES - PADX * 2 - 2), { breakPx: 26, gaps: gapsOf(t.runs ?? [], t.history) });
     const order = [];
     for (const r of [...runs].sort((a, b) => a.started - b.started)) if (!order.includes(r.member)) order.push(r.member);
     const rowOf = new Map(order.map((id, i) => [id, i]));
@@ -472,7 +473,7 @@ export class TaskView extends View {
           .child(h_flex().id("tl-track").w_full().h(H).rounded(8).bg(tm.background).border_1().border_color(tm.border).overflow_hidden()
             .on_size_change((size, cx) => { const w = Math.floor(size.width / zoom); if (w !== this.tlWidth) { this.tlWidth = w; cx.notify(); } })
             .child(names.h_full().border_r(1).border_color(tm.border))
-            .child(div().flex_1().relative().h_full().children([...grid, ...breaks, ...bars])))
+            .child(div().flex_1().relative().h_full().children([...grid, ...breaks, ...l.gaps.map((g, i) => this.gapBand(g, i, PADX + g.x, 2, g.w, H - 4, false)), ...bars])))
           .child(div().relative().w_full().h(16).children(axis))))
       .when(Boolean(sel), (el) => el.child(sel.waiting ? this.waitCard(t, sel, now) : this.runCard(t, sel, now)));
   }
@@ -489,7 +490,7 @@ export class TaskView extends View {
     const LABEL = 170, BAR = 34, ROW = 52, PADX = 14, PADY = 14;
     const avail = Math.max(400, (this.fullWidth ?? 1100) - LABEL - 2);
     const withWaits = runs.map((r) => ({ ...r, waits: waitsOf(r, t.history), limits: limitsOf(r) }));
-    const l = timelineLayout(withWaits, now, avail * factor - PADX * 2, { breakPx: 48 });
+    const l = timelineLayout(withWaits, now, avail * factor - PADX * 2, { breakPx: 48, gaps: gapsOf(t.runs ?? [], t.history) });
     const W = avail * factor;
     // Rows: members in the order they first worked.
     const order = [];
@@ -575,6 +576,7 @@ export class TaskView extends View {
         .child(div().child(`${(t.runs ?? []).length} run${(t.runs ?? []).length === 1 ? "" : "s"} · ${stamp(first)} to ${runs.some((r) => !r.ended) ? "now" : stamp(last)} · ${span(last - first)} in all`))
         .child(h_flex().gap(6).items_center().child(div().w(18).h(10).rounded(2).child(globalThis.window.paint_path(RECT(), Background.pattern_slash(shade(tm.blocked, "77"), 2, 5)).absolute().top(0).left(0).size_full()).relative()).child("waiting for you"))
         .child(h_flex().gap(6).items_center().child(div().w(18).h(10).rounded(2).relative().child(globalThis.window.paint_path(RECT(), Background.pattern_slash(shade(tm.muted, "66"), 2, 5)).absolute().top(0).left(0).size_full())).child("at a usage limit"))
+        .child(h_flex().gap(6).items_center().child(div().w(18).h(10).rounded(2).relative().child(globalThis.window.paint_path(RECT(), Background.pattern_slash(shade(tm.ansi3 ?? tm.done, "88"), 2, 5)).absolute().top(0).left(0).size_full())).child("machine busy"))
         .child(div().flex_1())
         .child(h_flex().p(2).gap(2).rounded(7).bg(tm.background).border_1().border_color(tm.input).child(zoomBtn(1, "Fit")).child(zoomBtn(2, "2×")).child(zoomBtn(4, "4×"))))
       .child(h_flex().id("ft-body").w_full().rounded(9).border_1().border_color(tm.border).bg(tm.background).overflow_hidden()
@@ -582,7 +584,7 @@ export class TaskView extends View {
         .child(labels.border_r(1).border_color(tm.border))
         .child(div().id("ft-scroll").flex_1().min_w(0).overflow_x_scroll()
           .child(v_flex().w(W)
-            .child(div().relative().w(W).h(H).children([...rowsBg, ...grid, ...breaks, ...arrows, ...bars]))
+            .child(div().relative().w(W).h(H).children([...rowsBg, ...grid, ...breaks, ...l.gaps.map((g, i) => this.gapBand(g, i, PADX + g.x, 4, g.w, H - 8, true)), ...arrows, ...bars]))
             .child(div().relative().w(W).h(22).border_t(1).border_color(tm.border).children(axis)))))
       .child(div().text_size(11).font_semibold().text_color(tm.dim).pt(4).child("EVERY RUN"))
       .child(v_flex().id("ft-list").flex_1().min_h(0).gap(4).pr(8).overflow_y_scrollbar().track_scroll(this.ftList)
@@ -599,8 +601,12 @@ export class TaskView extends View {
     if (!m) return [];
     const since = Math.max(0, ...(t.runs ?? []).map((r) => r.ended ?? 0)) || t.updated || Date.now();
     const on = busyOn(m.id, t);
-    return [{ id: "__waiting", member: m.id, started: since, ended: null, waiting: true, waits: [], limits: [],
-      text: on.length ? `Waits for ${m.name}, who works on "${on[0].title}"` : `Waits for ${m.name} to start: on the next pass`, other: on[0]?.id ?? null }];
+    // The machine's pause gate or a usage limit holds it, else the member is busy.
+    const gate = t.wait ? gapKind(t.wait) : null;
+    return [{ id: "__waiting", member: m.id, started: since, ended: null, waiting: true, waits: [], limits: [], kind: gate?.kind ?? "member",
+      label: gate?.label ?? "waiting",
+      text: gate ? `${t.wait.replace(/ before .* starts$/, "")} before ${m.name} starts` : on.length ? `Waits for ${m.name}, who works on "${on[0].title}"` : `Waits for ${m.name} to start: on the next pass`,
+      other: gate ? null : on[0]?.id ?? null }];
   }
 
   waitBar(r, b, { x, y, h, on, label }) {
@@ -613,7 +619,7 @@ export class TaskView extends View {
       .tooltip(r.text)
       .on_click((_e, cx) => { this.tlSel = r.id; cx.notify(); })
       .when(label && b.w > 60, (el) => el.child(div().absolute().left(8).top(0).right(4).h_full().flex().items_center()
-        .child(div().truncate().text_size(11).text_color(tm.muted).child(`${m?.name ?? "?"} · waiting`))));
+        .child(div().truncate().text_size(11).text_color(tm.muted).child(`${m?.name ?? "?"} · ${r.label ?? "waiting"}`))));
   }
 
   waitCard(t, w, now) {
@@ -625,7 +631,22 @@ export class TaskView extends View {
         .child(div().text_size(11.5).text_color(tm.muted).child(`has the task, waiting since ${when(w.started)} · ${span(now - w.started)}`))
         .child(div().flex_1())
         .when(Boolean(w.other), (el) => el.child(tiny("tw-other", "Open that task", () => openOverlay({ mod: MOD, kind: "dialog", width: 700, height: 740, props: { view: "task", id: w.other } })))))
-      .child(div().text_size(12).text_color(tm.foreground).child(`${w.text}. It starts here when that one is done.`));
+      .child(div().text_size(12).text_color(tm.foreground).child(`${w.text}.${w.other ? " It starts here when that one is done." : " It starts by itself when that clears."}`));
+  }
+
+  // Why the work paused between two runs (gapsOf): a band between the bars, hatched
+  // for the machine's pause gate, the run limit and a usage limit, plain otherwise.
+  gapBand(g, i, x, y, w, h, label) {
+    const tm = theme();
+    const shade = (c, a) => (/^#[0-9a-f]{6}$/i.test(c ?? "") ? `${c}${a}` : c);
+    const color = { busy: tm.ansi3 ?? tm.done, limit: tm.muted, runlimit: tm.blocked }[g.kind] ?? tm.dim;
+    const hatched = g.kind === "busy" || g.kind === "limit" || g.kind === "runlimit";
+    const RECT = () => PathBuilder.fill().move_to("0%", "0%").line_to("100%", "0%").line_to("100%", "100%").line_to("0%", "100%").close().build();
+    return div().id(`gap-${i}`).absolute().left(x).top(y).w(Math.max(3, w)).h(h).rounded(4).overflow_hidden()
+      .bg(shade(color, "18")).tooltip(`${g.text} · ${span(g.to - g.from)}`)
+      .when(hatched, (el) => el.child(globalThis.window.paint_path(RECT(), Background.pattern_slash(shade(color, "40"), 1.5, 7)).absolute().top(0).left(0).size_full()))
+      .when(label && w > 64, (el) => el.child(div().absolute().left(0).right(0).top(0).h_full().flex().items_center().justify_center().px(4)
+        .child(div().truncate().text_size(10).text_color(color).child(g.label))));
   }
 
   // One run in the full view's list, folded: a click opens its card.

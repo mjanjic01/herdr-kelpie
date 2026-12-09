@@ -2,7 +2,7 @@
 // showing who is on it and what their agent is doing right now.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Popover } from "gpui-base";
-import { theme, props, openOverlay, closeOverlay, run, focused, notify } from "herdr";
+import { theme, props, openOverlay, closeOverlay, run, focused, notify, panes } from "herdr";
 import { depsOpen, depsLine, DEP_DONE, unblockInTab, COLUMNS, MOD, tasks, tasksOf, team, member, column, activeRun, liveStatus, runLimit, updateTask, launch, boardSettings, setBoardSettings, setBoardTeam, boardOfSpace, teamsOf, stateOf, outdated, lead, poll, ensureEngine, served, request, programTable, uid, programs, knownNow, ago, spaces, busyOn, openFile } from "./state.js";
 import { button, tiny, memberChip, programIcon, statusGlyph, STATUS_WORDS, colorOf, dot, SPINNER } from "./ui.js";
 import { noteOf, plain, clip } from "./note.js";
@@ -31,9 +31,36 @@ export class Board extends View {
     cx.spawn(async (cx) => { await programs(); cx.notify(); });
     // The engines do the work; one copy of the screen reads them (poll), and
     // now and then makes sure each machine runs the bundled engine.
-    cx.timer.every(2000, (cx) => { cx.spawn(async () => this.tick()); });
+    cx.timer.every(2000, (cx) => { cx.spawn(async () => this.tick()); this.namePane(); });
     cx.timer.every(30000, (cx) => cx.notify());
     cx.spawn(async () => this.tick());
+  }
+
+  // The board as a pane in a tab: its pane, else null (a window, or more than one board there).
+  myPane() {
+    const s = this.space();
+    if (!s || props()?.overlay) return null;
+    const tabs = new Set((s.tabs ?? []).map((t) => t.id));
+    const mine = panes().filter((p) => p.mod === MOD && tabs.has(p.tab));
+    return mine.length === 1 ? mine[0] : null;
+  }
+  // What the pane header shows: the board's folder and team ("crm-store-fix · team Default").
+  paneTitle() {
+    const space = this.space();
+    const b = boardOfSpace(space);
+    const teamName = b?.record ? teamsOf(b.machine).find((t) => t.id === b.record.team)?.name : null;
+    return `${space?.name ?? "Board"}${teamName ? ` · team ${teamName}` : ""}`;
+  }
+  // Names the pane, keeping a name the person gave it: only an empty name, or
+  // one this board set (it starts with the space's name), is replaced.
+  namePane() {
+    const p = this.myPane();
+    if (!p) return;
+    const want = this.paneTitle();
+    const ours = !p.name || p.name === this.named || p.name.startsWith(`${this.space()?.name ?? ""} · team `);
+    if (p.name === want || !ours) return;
+    this.named = want;
+    run("pane.rename", { pane: p.pane, name: want });
   }
 
   async tick() {
@@ -242,20 +269,6 @@ export class Board extends View {
   // The board's switches, in one menu: the button says whether Autopilot runs.
   // The run limit (every board on this machine): finished runs a task may have
   // before the board stops it and asks. Stopped runs do not count.
-  limitRow(s, set) {
-    const tm = theme();
-    const n = Number(s.maxRuns) || 20;
-    const step = (id, text, to) => div().id(id).w(22).h(22).flex().items_center().justify_center().rounded(5).cursor_pointer()
-      .border_1().border_color(tm.input).text_size(13).text_color(tm.foreground).hover((st) => st.bg(tm.hover))
-      .on_click((_e, cx) => { set({ maxRuns: Math.min(99, Math.max(2, to)) }); cx.notify(); }).child(text);
-    return h_flex().items_center().gap(10).px(10).py(8)
-      .child(v_flex().flex_1().min_w(0)
-        .child(div().text_size(12).text_color(tm.foreground).child(`Run limit: ${n}`))
-        .child(div().text_size(10.5).text_color(tm.dim).child("Finished runs per task before the board asks you (this machine)")))
-      .child(step("limit-down", "−", n - 1))
-      .child(step("limit-up", "+", n + 1));
-  }
-
   settingsMenu(s) {
     const tm = theme();
     const row = (id, on, name, hint, flip) => h_flex().id(id).items_center().gap(10).px(10).py(8).rounded(6).cursor_pointer()
@@ -267,20 +280,18 @@ export class Board extends View {
         .child(div().text_size(10.5).text_color(tm.dim).child(hint)));
     const trigger = h_flex().id("settings-trigger").h(28).px(10).gap(7).items_center().rounded(7).flex_none().cursor_pointer()
       .border_1().border_color(tm.input).bg(this.menu ? tm.hover : tm.raised).hover((st) => st.bg(tm.hover))
-      .child(dot(s.autopilot ? tm.working : tm.dim, 7))
-      .child(div().text_size(12).font_medium().text_color(tm.foreground).child(s.autopilot ? "Autopilot on" : "Autopilot off"))
-      .child(div().text_size(10).text_color(tm.dim).child("▾"));
+      .child(div().text_size(12).font_medium().text_color(tm.foreground).child("Board settings"))
+      .child(svg(`mods/${MOD}/${this.menu ? "chevron-up" : "chevron-down"}.svg`).size(12).flex_none().text_color(tm.muted));
     const space = this.space();
     const set = (patch) => setBoardSettings(space, patch).catch((e) => notify({ title: "Board settings", body: String(e?.message ?? e).slice(0, 200), level: "error", timeout: 8000 }));
     const b = boardOfSpace(space);
     const teams = b ? teamsOf(b.machine) : [];
     const current = b?.record?.team ?? teams[0]?.id ?? null;
     const content = v_flex().w(310).p(5).mt(4).gap(1).rounded(8).bg(tm.popover).border_1().border_color(tm.border).shadow_md()
-      .child(row("autopilot", s.autopilot, "Autopilot", s.autopilot ? "Hand-offs start the next agent (every board on this machine)" : "Hand-offs wait for you", () => set({ autopilot: !s.autopilot })))
+      // This board's own switches; the machine's (Autopilot, Tabs, the run limit) are in Machine settings.
+      .child(div().px(10).pt(2).pb(4).text_size(10.5).font_semibold().text_color(tm.dim).child("THIS BOARD"))
       .child(row("pickup", s.pickup, "Pick up", s.pickup ? "Members with room take tasks from To do" : "To do waits for you", () => set({ pickup: !s.pickup })))
       .child(row("worktrees", s.worktrees, "Worktrees", s.worktrees ? "Each new task works on its own branch" : "Tasks share the board's folder", () => set({ worktrees: !s.worktrees })))
-      .child(row("open-tabs", s.openTabs, "Tabs", s.openTabs ? "Each run opens a tab" : "Runs stay in the background", () => set({ openTabs: !s.openTabs })))
-      .child(this.limitRow(s, set))
       .child(div().h(1).bg(tm.border).my(4))
       .child(div().px(10).pt(2).pb(4).text_size(10.5).font_semibold().text_color(tm.dim).child("TEAM"))
       .children(teams.map((t) => h_flex().id(`team-${t.id}`).items_center().gap(8).px(10).py(6).rounded(6).cursor_pointer()
@@ -300,7 +311,7 @@ export class Board extends View {
         .child(div().text_size(12).text_color(tm.muted).child("Boards…")))
       .child(h_flex().id("machine-open").items_center().px(10).py(6).rounded(6).cursor_pointer().hover((st) => st.bg(tm.hover))
         .on_click((_e, cx) => { this.menu = false; cx.notify(); openOverlay({ mod: MOD, kind: "dialog", width: 860, height: 700, props: { view: "machine", machine: b?.machine ?? this.space()?.machine ?? null } }); })
-        .child(div().text_size(12).text_color(tm.muted).child("Machine…")));
+        .child(div().text_size(12).text_color(tm.muted).child("Machine settings…")));
     return Popover.new("board-settings").anchor("top_right").open(Boolean(this.menu))
       .on_open_change((open, cx) => { this.menu = open; cx.notify(); })
       .trigger(trigger).content(content);
@@ -321,10 +332,13 @@ export class Board extends View {
     const limited = all.filter((t) => liveStatus(t) === "limited").length;
     const gate = stateOf(boardOfSpace(space)?.machine ?? space?.machine ?? null)?.loadGate ?? null;
     const overlay = props()?.overlay;
+    // In a pane, its header names the board (namePane); in a window, this title does.
+    const titled = !this.myPane();
     return h_flex().items_center().gap(10).px(14).h(46).flex_none().border_b(1).border_color(tm.border)
-      .child(div().text_size(15).font_semibold().text_color(tm.foreground).child("Board"))
-      .child(div().text_size(12.5).text_color(tm.muted).truncate().max_w(220).child(space?.name ?? "no space"))
-      .when(Boolean(boardOfSpace(space)?.record), (el) => el.child(div().text_size(11.5).text_color(tm.dim).child(`team ${teamsOf(boardOfSpace(space).machine).find((t) => t.id === boardOfSpace(space).record.team)?.name ?? "none"}`)))
+      .when(titled, (el) => el
+        .child(div().text_size(15).font_semibold().text_color(tm.foreground).child("Board"))
+        .child(div().text_size(12.5).text_color(tm.muted).truncate().max_w(220).child(space?.name ?? "no space"))
+        .when(Boolean(boardOfSpace(space)?.record), (el) => el.child(div().text_size(11.5).text_color(tm.dim).child(`team ${teamsOf(boardOfSpace(space).machine).find((t) => t.id === boardOfSpace(space).record.team)?.name ?? "none"}`))))
       .child(div().text_size(11.5).text_color(tm.dim).child(`${all.length} task${all.length === 1 ? "" : "s"}`))
       .when(working > 0, (el) => el.child(h_flex().items_center().gap(5).text_size(11.5).text_color(tm.working).child(svg(`mods/${MOD}/spinner.svg`).size(11).text_color(tm.working).spin(900)).child(`${working} working`)))
       .when(needs > 0, (el) => el.child(h_flex().items_center().gap(5).text_size(11.5).text_color(tm.blocked).child(dot(tm.blocked, 8)).child(`${needs} need${needs === 1 ? "s" : ""} you`)))

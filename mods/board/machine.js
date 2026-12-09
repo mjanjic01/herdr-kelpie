@@ -85,6 +85,8 @@ export class MachineView extends View {
       runs: Number(s.maxRuns ?? 20),
       cleanup: Number(s.cleanupDone ?? 30),
       switch: Number(s.limitSwitch ?? 30),
+      autopilot: s.autopilot !== false,
+      tabs: s.openTabs === true,
     };
     this.base = { ...this.vals };
     const slider = (key, min, max, step, round = (v) => v) => {
@@ -140,6 +142,7 @@ export class MachineView extends View {
     const settings = {
       niceness: v.niceness, heavySlots: v.slots, gateLoad: v.load, gatePressure: v.pressure,
       gateSwap: v.swap / 100, maxRuns: v.runs, cleanupDone: v.cleanup, limitSwitch: v.switch,
+      autopilot: v.autopilot, openTabs: v.tabs,
     };
     this.busy = true; this.error = "";
     cx.notify();
@@ -244,6 +247,15 @@ export class MachineView extends View {
       .children(rows.map((r, i) => (i ? r.border_t(1).border_color(tm.border) : r)));
   }
 
+  // An on/off switch for a true/false setting.
+  toggle(key) {
+    const tm = theme();
+    const on = Boolean(this.vals[key]);
+    return div().id(`tg-${key}`).flex_none().w(34).h(18).rounded_full().p(2).cursor_pointer().bg(on ? tm.accent : tm.input)
+      .on_click((_e, cx) => this.setVal(key, !on, cx))
+      .child(div().w(14).h(14).rounded_full().bg(tm.background).when(on, (el) => el.ml_auto()));
+  }
+
   // A slider with the words for its two ends under it.
   slider(key, low, high) {
     const tm = theme();
@@ -298,6 +310,10 @@ export class MachineView extends View {
     return h_flex().gap(12).items_start()
       .child(v_flex().flex_1().min_w(0).gap(12)
         .child(this.group("Task agents", "These apply to agents started for tasks. Agents you start yourself are not affected.", [
+          this.setting("autopilot", "Autopilot", v.autopilot ? "A hand-off starts the next member at once." : "Each hand-off waits until you press Start.",
+            { inline: this.toggle("autopilot") }),
+          this.setting("tabs", "Tabs", v.tabs ? "Each run opens a tab in its task's space." : "Runs stay in the background; Peek or open them from the task.",
+            { inline: this.toggle("tabs") }),
           this.setting("niceness", "Priority", "Agents and everything they start run at this priority, so your own work stays fast.",
             { readout: nice, below: this.slider("niceness", "Normal", "Lowest") }),
           this.setting("runs", "Runs per task", this.runsBad() ? `Use a whole number from ${RUNS[0]} to ${RUNS[1]}.` : "After this many finished runs, a task waits for you.",

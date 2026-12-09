@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { timelineLayout, waitsOf, limitsOf, span, GAP_CUT } from "./timeline.js";
+import { timelineLayout, waitsOf, limitsOf, gapsOf, gapKind, span, GAP_CUT } from "./timeline.js";
 
 const MIN = 60000;
 const T0 = Date.parse("2026-12-09T09:00:00Z");
@@ -65,4 +65,29 @@ test("a run at its usage limit: the time from the limit to the move", () => {
   // About the last 8 of 20 minutes.
   assert.ok(lim.x > l.bars[0].w * 0.5 && lim.x + lim.w <= l.bars[0].w + 1);
   assert.ok(l.bars[1].x >= l.bars[0].x + l.bars[0].w);
+});
+
+test("gaps between runs and why", () => {
+  const runs = [
+    { id: "a", started: T0, ended: T0 + 5 * MIN },
+    { id: "b", started: T0 + 12 * MIN, ended: T0 + 20 * MIN },
+    { id: "c", started: T0 + 20 * MIN + 10000, ended: T0 + 30 * MIN },
+    { id: "d", started: T0 + 40 * MIN, ended: T0 + 45 * MIN },
+  ];
+  const history = [
+    { at: T0 + 5 * MIN, text: "Waits: homeshed is busy (memory) before Bo starts" },
+    { at: T0 + 30 * MIN, text: "Ana → Bo: done" },
+  ];
+  const gaps = gapsOf(runs, history);
+  // A short gap is skipped; an unexplained one stays plain.
+  assert.equal(gaps.length, 1);
+  assert.equal(gaps[0].kind, "busy");
+  assert.equal(gaps[0].label, "machine busy (memory)");
+  assert.equal(gapKind("Waits for Bo, who works on \"x\"").label, "Bo busy");
+  assert.equal(gapKind('Waits for "Other task" (In progress) before Bo starts').kind, "deps");
+  assert.equal(gapKind("Started by hand after 20 finished runs: the run limit counts again from here").kind, "runlimit");
+  const l = timelineLayout(runs, T0, 500, { gaps });
+  const g = l.gaps[0];
+  // It sits between the first bar's end and the second bar's start.
+  assert.ok(g.x >= l.bars[0].x + l.bars[0].w && g.x + g.w <= l.bars[1].x + 1);
 });

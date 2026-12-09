@@ -15,10 +15,10 @@ const TICK_STEPS = [5, 10, 15, 30, 60, 120, 240, 480].map((m) => m * 60000);
 // program was at its usage limit. Returns
 // { bars: [{ id, x, w, lane, start, end, waits: [{ x, w }], limits: [{ x, w }] }],
 // breaks: [{ x, w, ms }], ticks: [{ x, at }], lanes, width } in px across `width`.
-export function timelineLayout(runs, now, width, { breakPx = 40 } = {}) {
+export function timelineLayout(runs, now, width, { breakPx = 40, gaps = [] } = {}) {
   const items = runs.filter((r) => r.started).map((r) => ({ id: r.id, start: r.started, end: Math.max(r.started + 1000, r.ended ?? now), waits: r.waits ?? [], limits: r.limits ?? [] }))
     .sort((a, b) => a.start - b.start);
-  if (!items.length) return { bars: [], breaks: [], ticks: [], lanes: 0, width };
+  if (!items.length) return { bars: [], breaks: [], ticks: [], gaps: [], lanes: 0, width };
   // Blocks of time with no long wait inside.
   const blocks = [];
   for (const it of items) {
@@ -59,7 +59,37 @@ export function timelineLayout(runs, now, width, { breakPx = 40 } = {}) {
     const tz = new Date(b.start).getTimezoneOffset() * 60000;
     for (let t = Math.ceil((b.start - tz) / step) * step + tz; t <= b.end; t += step) ticks.push({ x: x(t), at: t });
   }
-  return { bars, breaks, ticks, lanes: laneEnds.length, width };
+  // Gaps between runs with a known reason (gapsOf): from one run's end to the next one's start.
+  const placed = gaps.map((g) => { const x0 = x(g.from), x1 = x(g.to) - SEP_PX; return { ...g, x: x0, w: x1 - x0 }; }).filter((g) => g.w > 2);
+  return { bars, breaks, ticks, gaps: placed, lanes: laneEnds.length, width };
+}
+
+// Why the work paused between two runs, from the history line the engine
+// wrote when the wait began. kind: busy (the machine's pause gate), limit (a
+// usage limit), member (the next member works on another task), deps (other
+// tasks first) or runlimit (the run limit, until the person started it again).
+const GAP_KINDS = [
+  [/^Waits: .* is busy \(([^)]*)\)/, "busy", (m) => `machine busy (${m[1]})`],
+  [/^Waits for the usage limit/, "limit", () => "usage limit"],
+  [/^Waits for (\S+), who works on/, "member", (m) => `${m[1]} busy`],
+  [/^Waits for ("|\d+ tasks:)/, "deps", () => "dependencies"],
+  [/^Started by hand after \d+ finished runs/, "runlimit", () => "run limit"],
+];
+export function gapKind(text) {
+  for (const [re, kind, label] of GAP_KINDS) { const m = re.exec(String(text ?? "")); if (m) return { kind, label: label(m) }; }
+  return null;
+}
+export function gapsOf(runs, history, minMs = 30000) {
+  const sorted = runs.filter((r) => r.started).sort((a, b) => a.started - b.started);
+  const out = [];
+  for (let i = 1; i < sorted.length; i++) {
+    const from = Math.max(...sorted.slice(0, i).map((r) => r.ended ?? r.started));
+    const to = sorted[i].started;
+    if (to - from < minMs) continue;
+    const line = (history ?? []).find((h) => h.at >= from - 2000 && h.at <= to + 2000 && gapKind(h.text));
+    if (line) out.push({ from, to, ...gapKind(line.text), text: line.text });
+  }
+  return out;
 }
 
 // The times a run waited for the person: from its "is blocked" line to the

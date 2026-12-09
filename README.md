@@ -11,7 +11,7 @@ Kelpie is a software factory for coding agents in the [Herdr](https://herdr.dev)
 | | |
 |---|---|
 | ![The board](screenshots/board.png) | ![The settings menu](screenshots/settings-menu.png) |
-| The board: a task that needs you (with Unblock ↗), one waiting for its dependencies, one working on its own branch, and a Codex reviewer | The settings menu: Autopilot, Pick up, Worktrees, Tabs, the run limit, the board's team, and the Teams and Machine windows |
+| The board: a task that needs you (with Unblock ↗), one waiting for its dependencies, one working on its own branch, and a Codex reviewer | The board settings menu: Pick up, Worktrees, the board's team, and the Teams, Boards and Machine settings windows (the screenshot still shows the older menu) |
 | ![A task](screenshots/task.png) | ![Teams with a Codex member](screenshots/teams.png) |
 | A task: its id (click to copy), description, pull requests, and its runs on a timeline: who worked on it, on which program and for how long, with the time spent waiting for you hatched. A click on a run shows its result and session; the actions are grouped, with Delete under More | The Teams window: a Codex member, its model from Codex's own list, tasks at once, and who it hands off to |
 | ![The Machine window](screenshots/machine.png) | ![A task's files](screenshots/files.png) |
@@ -81,7 +81,7 @@ Browser and e2e suites can overload a machine. The board guards it in three ways
 - **Browser slots.** Agents run suites through `"$BOARD_HEAVY"` (the board's `board-heavy`), which waits for one of the machine's slots (default 1) and runs the suite at low priority. Each board's "Browsers per test run" (`$BOARD_WORKERS`, default 4) caps how many browsers one run opens; it is not how many agents work at once (that is each member's "Tasks at once").
 - **The load gate.** Under memory pressure, or a load over 1.5 × the cores, the board starts nothing new on that machine until it calms down. Running work goes on, and the header says "busy".
 
-**Machine…** in the board's menu shows one machine's last hour (load per core, memory pressure and swap, with the gate's limits and the times it was closed), the gate and the browser slots right now, and its settings: agent priority, browser slots, the load, memory and swap gates, and the run limit. "Browsers per test run" stays per board in "Board setup and notes…".
+**Machine settings…** in the board's menu shows one machine's last hour (load per core, memory pressure and swap, with the gate's limits and the times it was closed), the gate and the browser slots right now, and its settings: Autopilot, Tabs, agent priority, the run limit, browser slots, and the load, memory and swap gates. "Browsers per test run" stays per board in "Board setup and notes…".
 
 ## License
 
