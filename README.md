@@ -4,7 +4,7 @@
 
 Kelpie is a software factory for coding agents in the [Herdr](https://herdr.dev) app. It is a kanban board where teams of agents plan, build, review and test your work. Each repository or worktree folder gets a board with five columns: Backlog, To do, In progress, Review, Done. A team of agents works the tasks. Each member has a name, a role, a brief and a program: any coding agent that Herdr can start. The members hand each task on to the next. If a card says it needs you, you step in.
 
-![Board](screenshots/board.png)
+![A 30-second tour of Kelpie: adding a task, agents handing it on, a card that needs you, the task's files, the machine's load gate and the Teams window](screenshots/overview.webp)
 
 ## Screenshots
 
