@@ -37,18 +37,20 @@ Kelpie is a software factory for coding agents in Herdr: a kanban board where te
   - "Run limit: 20" with − and +.
   - A TEAM list with a check next to this board's team, then "Board setup and notes…", "Teams…", "Boards…" and "Machine…".
 - **Teams window:**
-  - A machine picker, the team chips with member counts, "+ New team", and Rename, Duplicate, "Copy a member in…", "Copy to machine…" and Delete. Delete is turned off while a board uses the team. Next to Delete, "1 board uses it ›" or "2 boards use it ›" ("no board uses it" at 0) opens the Boards window for this team on this machine.
-  - The member list, and the member form:
-    - Name and Role.
-    - The program chips.
-    - Model.
-    - Extra arguments.
-    - Tasks at once.
-    - Secrets: each name shows "•••• set" or "not set", with Replace and Remove.
-    - A markdown brief editor whose source and preview scroll together.
-    - The hand-off chips.
-    - The colour dots.
-- **Board setup and notes dialog:** the setup command, the environment notes, the standing answers, and "Browsers per test run" (the board's `workers`, with the hint that it is not how many agents work at once).
+  - A machine picker, the team chips with member counts, "+ New team", and Rename (on only when the name field holds a new, nonempty name), Duplicate, "Copy a member in…", "Copy to machine…" and Delete. Delete is turned off while a board uses the team. Next to Delete, "1 board uses it ›" or "2 boards use it ›" ("no board uses it" at 0) opens the Boards window for this team on this machine.
+  - The member list. A member whose model retires or is not offered on the team's machine gets an amber (retiring) or red dot, with a tooltip. When any member can switch, a bar above the list says how many and offers "Switch to the replacements", which changes them all in one `team-set-members`.
+  - The member form, top to bottom:
+    - Name and Role, then a Color row of dots.
+    - "RUNS ON <MACHINE>": the program chips (only programs installed on the team's machine, from `knownAgents({ on })`, asked again on each open; "Agents installed on <machine>. Install another one there and reopen Teams to see it."). Changing the program clears the model; going back to the saved program restores the saved one.
+    - Model: a picker (`Popover`) with "Program default", the program's models, and a field for any other name. The list comes from the program on the team's machine, through its login shell and the member's real command: Codex from `codex debug models` (else `$CODEX_HOME/models_cache.json`), with each model's display name, slug and description; Claude Code from the aliases its `--help` names in the `--model` line, plus full names other members use. Other programs have no list. Under it, one line: a retiring model ("GPT-5.6-Sol retires on December 23, 2026." with "Switch to GPT-6.2-Sol"), a model the program does not offer (red), or what the list is. Models change only on a click. Escape in an open picker closes only the picker.
+    - Extra arguments ("Added after the model on every start."), then "Tasks at once" with a − n + stepper (1 to 10, or higher when saved higher).
+    - "At a usage limit", folded: the fallback program chips, its model picker and notice, and its extra arguments.
+    - "HAND-OFFS": "Who <name> may pass a task to when done." and the member chips.
+    - "SECRETS": each name shows "•••• set" or "not set", with Replace and Remove.
+    - "BRIEF": a markdown brief editor whose source and preview scroll together.
+    - Remove on the left; with unsaved changes, "unsaved changes", "Undo changes" (back to the saved member; a new unsaved member goes away) and Save. Closing the window saves unsaved changes.
+  - `models.js` holds the catalog parsing and the model states (default, ok, retiring, retired, missing, unknown; only a full catalog can call a model missing), tested in `models.test.js` against `fixtures/`.
+- **Board setup and notes dialog:** under the title, the machine and the folder (monospace). Each setting has a title and a one-line hint: "Setup command" (monospace field: runs in each new task worktree before its agent starts, output in setup.log), "Notes about this machine" (every agent on the board reads them in its brief), "Standing answers" (decisions agents follow without asking), and "Browsers per test run" with a − n + stepper (the board's `workers`). The footer shows "Unsaved changes." and "Undo changes" when something changed; Save is on only then, and Cancel closes without saving.
 - **Boards window (760×620):** "Boards" from the settings menu lists every board on every machine, grouped by machine, with the board count per machine. Opened from the Teams window, it is "Boards that use <team>" and lists only that team's boards on that team's machine; a line says that a team belongs to one machine. Each board is a rounded card (red border when its folder is gone):
   - The folder's last part, the full path dimmed (`~` for home), and the buttons Show (the board is open in a space), "Open space" (not open, folder there) and "Remove…".
   - A status dot and line: "open in <space names>" (working colour), "not open" (dim) or "folder gone" (blocked colour). Then the task counts per column ("2 In progress · 1 Done", or "no tasks") and "· N running".

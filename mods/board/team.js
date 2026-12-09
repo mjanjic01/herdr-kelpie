@@ -3,10 +3,11 @@
 // a member in from another team, and edit the team's members: which program
 // and model each runs, their brief, and who they may hand a task to.
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState } from "gpui-base";
+import { v_flex, h_flex, InputState, Popover } from "gpui-base";
 import { theme, props, closeOverlay, openOverlay, machines } from "herdr";
-import { MOD, team, member, uid, programs, knownNow, PALETTE, capacityOf, teamsOf, teamById, served, setTeamMembers, teamOp, copyTeam, stateOf, SECRET_NAME, secretAccount, secretStatus, secretSet } from "./state.js";
-import { button, tiny, label, field, memberChip, programIcon, chips, titleRow, closeButton, colorOf, dot } from "./ui.js";
+import { MOD, team, member, uid, programs, knownNow, programsReady, modelCatalog, catalogNow, catalogAsked, PALETTE, capacityOf, teamsOf, teamById, served, setTeamMembers, teamOp, copyTeam, stateOf, SECRET_NAME, secretAccount, secretStatus, secretSet } from "./state.js";
+import { button, tiny, label, field, memberChip, programIcon, chips, section, titleRow, closeButton, colorOf, dot } from "./ui.js";
+import { modelState, needsSwitch, pickerItems, day } from "./models.js";
 import { MarkdownEditor } from "./mdeditor.js";
 
 // "--a 'b c'" <-> ["--a", "b c"]: plain words, with single or double quotes for spaces.
@@ -27,14 +28,54 @@ export class TeamsView extends View {
     this.nameState = InputState.new({ value: teamById(this.machine, this.teamId)?.name ?? "", placeholder: "Team name" });
     this.nameState.on("focus", (_e, cx) => { this.focusedField = "teamName"; cx.notify(); });
     this.nameState.on("blur", (_e, cx) => { if (this.focusedField === "teamName") this.focusedField = null; cx.notify(); });
-    this.nameState.on("submit", (_e, cx) => this.op(cx, { op: "team-rename", team: this.teamId, name: this.nameState.value() }));
+    this.nameState.on("change", (_e, cx) => cx.notify());
+    this.nameState.on("submit", (_e, cx) => { if (this.renamable()) this.rename(cx); });
     const first = member(props()?.id, this.ctx()) ?? team(this.ctx())[0] ?? null;
     this.select(first, cx);
     this.handle.focus();
-    cx.spawn(async (cx) => { await programs(); cx.notify(); });
+    this.checkPrograms(cx);
+  }
+
+  // What is installed on the team's machine: a member runs there. This machine's
+  // list also gives the names and icons while another machine's is asked.
+  checkPrograms(cx) {
+    const m = this.machine;
+    cx.spawn(async (cx) => {
+      await Promise.all([programs(null, { fresh: !m }), ...(m ? [programs(m, { fresh: true })] : [])]);
+      cx.notify();
+      this.fetchCatalogs(cx);
+    });
+  }
+  // The model lists of every program the team uses, on the team's machine:
+  // asked again the first time a machine shows in this window.
+  fetchCatalogs(cx, extra = []) {
+    const m = this.machine;
+    this.fresh ??= new Set();
+    const fresh = !this.fresh.has(m ?? "");
+    this.fresh.add(m ?? "");
+    const progs = new Set([...team(this.ctx()).flatMap((x) => [x.program, ...(x.fallbacks ?? []).map((f) => f.program)]), this.current?.program, ...extra].filter(Boolean));
+    cx.spawn(async (cx) => {
+      for (const p of progs) {
+        if (!fresh && catalogAsked(m, p)) continue;
+        await modelCatalog(m, p, { fresh });
+        if (this.machine === m) cx.notify();
+      }
+    });
+  }
+  progName(program) { return this.known().find((p) => p.key === program)?.name ?? program; }
+  known() {
+    if (programsReady(this.machine)) return knownNow(this.machine);
+    return knownNow().map((p) => ({ ...p, installed: false }));
   }
 
   ctx() { return { machine: this.machine, team: this.teamId }; }
+
+  // Rename only when the field holds a new, nonempty name.
+  renamable() {
+    const v = this.nameState.value().trim();
+    return Boolean(v) && v !== (teamById(this.machine, this.teamId)?.name ?? "");
+  }
+  rename(cx) { this.op(cx, { op: "team-rename", team: this.teamId, name: this.nameState.value().trim() }); }
 
   // Shows a team (on a machine): its first member in the form.
   showTeam(machine, teamId, cx) {
@@ -45,6 +86,7 @@ export class TeamsView extends View {
     this.info = "";
     this.nameState.set_value(teamById(machine, teamId)?.name ?? "");
     this.select(team(this.ctx())[0] ?? null, cx);
+    this.checkPrograms(cx);
   }
 
   // A library request; its answer's warnings show under the bar.
@@ -70,6 +112,7 @@ export class TeamsView extends View {
     this.secretError = "";
     this.dirty = false;
     this.error = "";
+    this.picker = null; // "model" | "fbModel": the model picker that is open
     if (!m) { cx?.notify?.(); return; }
     const bind = (state, key) => {
       state.on("change", (_e, cx) => { this.current[key] = state.value(); this.dirty = true; cx.notify(); });
@@ -80,10 +123,9 @@ export class TeamsView extends View {
     this.states = {
       name: bind(InputState.new({ value: m.name, placeholder: "Name" }), "name"),
       role: bind(InputState.new({ value: m.role, placeholder: "Role, e.g. Reviewer" }), "role"),
-      model: bind(InputState.new({ value: m.model ?? "", placeholder: "the program's default" }), "model"),
+      modelCustom: InputState.new({ placeholder: "a model name" }),
       args: bind(InputState.new({ value: joinArgs(m.args), placeholder: "e.g. --permission-mode acceptEdits" }), "argsText"),
-      capacity: bind(InputState.new({ value: String(capacityOf(m)), placeholder: "1" }), "capacityText"),
-      fbModel: bind(InputState.new({ value: m.fallbacks?.[0]?.model ?? "", placeholder: "the program's default" }), "fbModel"),
+      fbModelCustom: InputState.new({ placeholder: "a model name" }),
       fbArgs: bind(InputState.new({ value: joinArgs(m.fallbacks?.[0]?.args), placeholder: "only for the fallback program" }), "fbArgsText"),
       secretName: InputState.new({ placeholder: "NAME, e.g. GITHUB_TOKEN" }),
       secretValue: InputState.new({ placeholder: "value (one line)" }),
@@ -95,6 +137,12 @@ export class TeamsView extends View {
       }),
     };
     this.states.secretValue.set_masked(true);
+    for (const which of ["model", "fbModel"]) {
+      const st = this.states[`${which}Custom`];
+      st.on("focus", (_e, cx) => { this.focusedField = `${which}Custom`; cx.notify(); });
+      st.on("blur", (_e, cx) => { if (this.focusedField === `${which}Custom`) this.focusedField = null; cx.notify(); });
+      st.on("submit", (_e, cx) => this.useCustom(which, cx));
+    }
     for (const k of ["secretName", "secretValue"]) {
       this.states[k].on("focus", (_e, cx) => { this.focusedField = k; cx.notify(); });
       this.states[k].on("blur", (_e, cx) => { if (this.focusedField === k) this.focusedField = null; cx.notify(); });
@@ -207,10 +255,134 @@ export class TeamsView extends View {
 
   add(cx) {
     const used = new Set(team(this.ctx()).map((m) => m.color));
-    const m = { id: uid("m"), name: "", role: "", program: knownNow().find((p) => p.installed)?.key ?? "claude", model: "", color: PALETTE.find((c) => !used.has(c)) ?? PALETTE[team(this.ctx()).length % PALETTE.length], brief: "", handoffs: [] };
+    const m = { id: uid("m"), name: "", role: "", program: this.known().find((p) => p.installed)?.key ?? "claude", model: "", color: PALETTE.find((c) => !used.has(c)) ?? PALETTE[team(this.ctx()).length % PALETTE.length], brief: "", handoffs: [] };
     this.select(m, cx);
     this.dirty = true;
     this.states.name.focus();
+  }
+
+  // ---- models ----
+
+  modelOf(which) {
+    const c = this.current;
+    return String((which === "model" ? c.model : c.fbModel !== undefined ? c.fbModel : c.fallbacks?.[0]?.model) ?? "").trim();
+  }
+  setModel(which, id, cx) {
+    if (which === "model") this.current.model = id; else this.current.fbModel = id;
+    this.picker = null;
+    this.dirty = true;
+    cx.notify();
+  }
+  useCustom(which, cx) {
+    const v = this.states?.[`${which}Custom`]?.value().trim();
+    if (!v) return;
+    this.states[`${which}Custom`].set_value("");
+    this.setModel(which, v, cx);
+  }
+
+  // The model a member (or its fallback) runs, from the program's own list on the team's machine.
+  modelPicker(which, program) {
+    const tm = theme();
+    const value = this.modelOf(which);
+    const cat = catalogNow(this.machine, program);
+    const others = team(this.ctx()).flatMap((m) => [m.program === program ? m.model : null, ...(m.fallbacks ?? []).filter((f) => f.program === program).map((f) => f.model)]);
+    const items = pickerItems(cat, value, others);
+    const st = modelState(value, cat);
+    const open = this.picker === which;
+    const name = value ? st.name ?? value : "Program default";
+    const trigger = h_flex().id(`${which}-trigger`).h(32).px(10).gap(8).items_center().rounded(7).border_1()
+      .border_color(open ? tm.accent : tm.input).bg(tm.background).cursor_pointer().hover((x) => x.border_color(tm.accent))
+      .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(value ? tm.foreground : tm.muted).child(name))
+      .when(Boolean(value) && name !== value, (el) => el.child(div().flex_none().text_size(11).font_family("JetBrains Mono").text_color(tm.dim).child(value)))
+      .child(svg(`mods/${MOD}/chevron-down.svg`).size(11).flex_none().text_color(tm.dim));
+    const option = (id, label, desc, key) => {
+      const sel = id === value;
+      return h_flex().id(`${which}-opt-${key}`).px(10).py(7).gap(10).items_start().rounded(6).cursor_pointer()
+        .when(sel, (el) => el.bg(tm.selected)).when(!sel, (el) => el.hover((x) => x.bg(tm.hover)))
+        .on_click((_e, cx) => this.setModel(which, id, cx))
+        .child(v_flex().flex_1().min_w(0).gap(2)
+          .child(h_flex().gap(8).items_center()
+            .child(div().text_size(12.5).font_medium().text_color(tm.foreground).child(label))
+            .when(Boolean(id) && label !== id, (el) => el.child(div().text_size(10.5).font_family("JetBrains Mono").text_color(tm.dim).child(id))))
+          .when(Boolean(desc), (el) => el.child(div().text_size(11).text_color(tm.dim).child(desc))))
+        .child(div().w(14).flex_none().text_size(12).text_color(tm.accent).child(sel ? "✓" : ""));
+    };
+    const busy = !catalogAsked(this.machine, program);
+    const content = v_flex().w(440).p(6).gap(2).rounded(10).border_1().border_color(tm.border).bg(tm.popover).shadow_lg()
+      .child(v_flex().id(`${which}-list`).max_h(300).overflow_y_scrollbar().gap(1)
+        .child(option("", "Program default", `${this.progName(program)} picks its model.`, "default"))
+        .children(items.map((it, i) => option(it.id, it.name, it.description, i)))
+        .when(busy, (el) => el.child(div().px(10).py(7).text_size(11).text_color(tm.dim).child(`Asking ${this.progName(program)} on ${this.machine ?? "this Mac"} for its models…`))))
+      .child(v_flex().gap(5).px(6).pt(8).pb(4).mt(2).border_t(1).border_color(tm.border)
+        .child(div().text_size(10.5).text_color(tm.dim).child(cat?.kind === "full" ? "Another model name:" : `Any name ${this.progName(program)} accepts as --model:`))
+        .child(h_flex().gap(6).items_center()
+          .child(div().flex_1().child(field(this.states[`${which}Custom`], this.focusedField === `${which}Custom`)))
+          .child(tiny(`${which}-use`, "Use", (_e, cx) => this.useCustom(which, cx)))));
+    return Popover.new(`${which}-picker`).anchor("top_left").open(open)
+      .on_open_change((o, cx) => { if (!o) this.pickerClosedAt = Date.now(); this.picker = o ? which : null; cx.notify(); })
+      .trigger(trigger).content(content);
+  }
+
+  // Under a picker: a model that retires or is gone, with the switch; else what the list is.
+  modelNotice(which, program) {
+    const tm = theme();
+    const value = this.modelOf(which);
+    const cat = catalogNow(this.machine, program);
+    const st = modelState(value, cat);
+    const where = this.machine ?? "this Mac";
+    const line = (color, text) => div().text_size(11).text_color(color).child(text);
+    const sw = st.to ? tiny(`${which}-switch`, `Switch to ${st.toName}`, (_e, cx) => this.setModel(which, st.to, cx)) : null;
+    if (st.kind === "retiring" || st.kind === "retired") {
+      const when = st.at ? `${st.kind === "retired" ? "retired on" : "retires on"} ${day(st.at)}` : "is being retired";
+      return h_flex().pt(5).gap(8).items_center()
+        .child(div().flex_1().min_w(0).text_size(11).text_color(st.kind === "retired" ? tm.blocked : tm.ansi3 ?? tm.done).child(`${st.name} ${when}.${st.to ? "" : " Pick another model."}`))
+        .when(Boolean(sw), (el) => el.child(sw));
+    }
+    if (st.kind === "missing") return v_flex().pt(5).child(line(tm.blocked, `${this.progName(program)} on ${where} does not offer ${value}. A run with it fails: pick another model.`));
+    if (!catalogAsked(this.machine, program)) return v_flex().pt(5).child(line(tm.dim, `Asking ${this.progName(program)} on ${where} for its models…`));
+    if (cat?.kind === "aliases") return v_flex().pt(5).child(line(tm.dim, "Short names like opus always use the newest model. A full name stays on one version."));
+    const asks = program === "codex" || program === "claude";
+    if (!cat) return v_flex().pt(5).child(line(tm.dim, asks ? `Could not read ${this.progName(program)}'s model list on ${where}. Type a model name.` : `Herdr cannot list ${this.progName(program)}'s models. Type the name it accepts as --model.`));
+    return v_flex().pt(5).child(line(tm.dim, `The models ${this.progName(program)} offers on ${where}.`));
+  }
+
+  // A member's models that retire or are gone on the team's machine.
+  issues(m) {
+    const out = [];
+    const s = modelState(m.model, catalogNow(this.machine, m.program));
+    if (needsSwitch(s)) out.push(s);
+    for (const f of m.fallbacks ?? []) { const t = modelState(f.model, catalogNow(this.machine, f.program)); if (needsSwitch(t)) out.push(t); }
+    return out;
+  }
+  // Every retiring model on the team to its replacement, in one change.
+  switchAll(cx) {
+    if (this.dirty) { this.error = "Save or discard this member first."; cx.notify(); return; }
+    const swap = (model, program) => { const s = modelState(model, catalogNow(this.machine, program)); return (s.kind === "retiring" || s.kind === "retired") && s.to ? s.to : model; };
+    const list = team(this.ctx()).map((m) => ({ ...m, model: swap(m.model, m.program), fallbacks: (m.fallbacks ?? []).map((f) => ({ ...f, model: swap(f.model, f.program) })) }));
+    const cur = this.current?.id;
+    this.op(cx, { op: "team-set-members", team: this.teamId, members: list });
+    this.select(list.find((m) => m.id === cur) ?? list[0] ?? null, cx);
+  }
+
+  // − n +, for tasks at once. A saved value above the usual range stays.
+  capacityStepper() {
+    const tm = theme();
+    const n = capacityOf(this.current);
+    const max = Math.max(10, n);
+    const set = (v) => (_e, cx) => { this.current.capacity = v; this.dirty = true; cx.notify(); };
+    const btn = (id, text, v, off) => div().id(id).w(28).h(28).flex().items_center().justify_center().text_size(15).text_color(off ? tm.dim : tm.foreground)
+      .when(!off, (el) => el.cursor_pointer().hover((x) => x.bg(tm.hover)).on_click(set(v))).child(text);
+    return h_flex().flex_none().items_center().rounded(7).border_1().border_color(tm.input).bg(tm.background).overflow_hidden()
+      .child(btn("cap-dec", "−", n - 1, n <= 1))
+      .child(div().w(34).text_center().text_size(12.5).font_medium().text_color(tm.foreground).child(String(n)))
+      .child(btn("cap-inc", "+", n + 1, n >= max));
+  }
+
+  // Back to the member as saved; a new member that was never saved goes away.
+  undo(cx) {
+    const list = team(this.ctx());
+    const saved = list.find((m) => m.id === this.current?.id);
+    this.select(saved ?? list[0] ?? null, cx);
   }
 
   remove(cx) {
@@ -243,15 +415,17 @@ export class TeamsView extends View {
     if (!this.fbOpen) return v_flex().child(head);
     return v_flex()
       .child(head)
-      .child(chips("fb", items, on ? fb : "", (id, cx) => { this.current.fbProgram = id; this.dirty = true; cx.notify(); }))
+      .child(v_flex().pt(8).pl(17).pb(4)
+      .child(chips("fb", items, on ? fb : "", (id, cx) => { if (id !== fb) { const f0 = team(this.ctx()).find((m) => m.id === c.id)?.fallbacks?.[0]; this.current.fbModel = f0?.program === id ? f0.model ?? "" : ""; } this.current.fbProgram = id; this.dirty = true; this.fetchCatalogs(cx, [id]); cx.notify(); }))
       .child(div().pt(3).text_size(10.5).text_color(tm.dim).child(on
         ? "New starts use it while the first program is at its limit. A run that hits the limit moves to it when the reset is further away than the machine's setting (Machine…); the new session gets a handover of the old one."
         : "The member waits until the limit resets."))
       .when(Boolean(on), (el) => el
         .child(label("Fallback model"))
-        .child(field(this.states.fbModel, this.focusedField === "fbModel"))
+        .child(this.modelPicker("fbModel", fb))
+        .child(this.modelNotice("fbModel", fb))
         .child(label("Fallback extra arguments"))
-        .child(field(this.states.fbArgs, this.focusedField === "fbArgsText")));
+        .child(field(this.states.fbArgs, this.focusedField === "fbArgsText"))));
   }
 
   // The bar above the editor: machines, their teams, and what to do with the team.
@@ -274,7 +448,7 @@ export class TeamsView extends View {
       .when(Boolean(cur), (el) => el.child(h_flex().items_center().gap(8)
         .child(div().w(70))
         .child(div().w(200).child(field(this.nameState, this.focusedField === "teamName", { h: 28 })))
-        .child(tiny("team-rename", "Rename", (_e, cx) => this.op(cx, { op: "team-rename", team: this.teamId, name: this.nameState.value() })))
+        .child(tiny("team-rename", "Rename", (_e, cx) => this.rename(cx), { disabled: !this.renamable() }))
         .child(tiny("team-dup", "Duplicate", (_e, cx) => this.op(cx, { op: "team-duplicate", team: this.teamId }, (a) => { this.teamId = a.team; this.nameState.set_value(a.name); })))
         .child(tiny("team-copy-in", "Copy a member in…", (_e, cx) => { this.pick = this.pick === "copy-in" ? null : "copy-in"; cx.notify(); }, { disabled: !otherMembers.length }))
         .child(tiny("team-copy-to", "Copy to machine…", (_e, cx) => { this.pick = this.pick === "copy-to" ? null : "copy-to"; cx.notify(); }, { disabled: !others.length }))
@@ -301,7 +475,8 @@ export class TeamsView extends View {
     const tm = theme();
     const list = team(this.ctx());
     const c = this.current;
-    const known = knownNow();
+    const known = this.known();
+    const where = this.machine ?? "this Mac";
     const progItems = [
       ...known.filter((p) => p.installed || p.key === c?.program).map((p) => ({ id: p.key, label: p.name, icon: programIcon(p, 12) })),
       ...(c && !known.some((p) => p.key === c.program) ? [{ id: c.program, label: c.program }] : []),
@@ -309,64 +484,89 @@ export class TeamsView extends View {
     const row = (m) => {
       const on = c?.id === m.id;
       const prog = known.find((p) => p.key === m.program);
+      const bad = this.issues(m);
+      const worst = bad.some((x) => x.kind !== "retiring") ? tm.blocked : tm.ansi3 ?? tm.done;
       return h_flex().id(`tm-${m.id}`).h(40).px(10).gap(8).items_center().rounded(7).cursor_pointer().flex_none()
         .when(on, (el) => el.bg(tm.selected)).when(!on, (el) => el.hover((s) => s.bg(tm.hover)))
         .on_click((_e, cx) => this.select(m, cx))
+        .when(bad.length > 0, (el) => el.tooltip(bad.map((x) => (x.kind === "missing" ? "A model is not offered on this machine." : `${x.name} ${x.kind === "retired" ? "retired" : "retires"}${x.at ? ` ${day(x.at)}` : ""}.`)).join(" ")))
         .child(dot(colorOf(tm, m.color), 9))
         .child(v_flex().flex_1().min_w(0)
           .child(div().truncate().text_size(12.5).font_medium().text_color(tm.foreground).child(m.name))
           .child(div().truncate().text_size(10.5).text_color(tm.dim).child(`${m.role}${prog ? ` · ${prog.name}` : ` · ${m.program}`}${m.model ? ` · ${m.model}` : ""}${m.fallbacks?.length ? ` → ${m.fallbacks.map((f) => known.find((p) => p.key === f.program)?.name ?? f.program).join(" → ")}` : ""}`)))
+        .when(bad.length > 0, (el) => el.child(div().flex_none().size(7).rounded_full().bg(worst)))
         .when(Boolean(prog), (el) => el.child(programIcon(prog, 13)));
     };
+    const switchable = list.filter((m) => this.issues(m).some((x) => x.to)).length;
     const left = v_flex().w(240).h_full().flex_none().gap(4).pr(14).border_r(1).border_color(tm.border)
       .child(h_flex().items_center().pb(6).child(div().flex_1().text_size(11).font_semibold().text_color(tm.dim).child("TEAM")).child(tiny("add", "+ Add", (_e, cx) => this.add(cx))))
+      .when(switchable > 0, (el) => el.child(v_flex().gap(6).p(10).mb(6).rounded(8).border_1().border_color(tm.ansi3 ?? tm.done).bg(tm.surface)
+        .child(div().text_size(11.5).text_color(tm.foreground).child(`${switchable} ${switchable === 1 ? "member uses a model" : "members use models"} that ${switchable === 1 ? "retires" : "retire"} soon.`))
+        .child(tiny("switch-all", "Switch to the replacements", (_e, cx) => this.switchAll(cx)))))
       .child(v_flex().id("team-list").flex_1().min_h(0).gap(2).overflow_y_scrollbar().children(list.map(row))
-        .when(c && !list.some((m) => m.id === c.id), (el) => el.child(row(c))))
-      .child(div().pt(8).text_size(10.5).text_color(tm.dim).child("Hand-offs go by name: an agent writes {\"action\":\"handoff\",\"to\":\"Bo\"}."))
-      ;
+        .when(c && !list.some((m) => m.id === c.id), (el) => el.child(row(c))));
+    const others = c ? list.filter((m) => m.id !== c.id) : [];
     const form = !c
       ? div().flex_1().p(20).text_size(12.5).text_color(tm.dim).child("Pick a member, or add one.")
       : v_flex().flex_1().h_full().min_w(0).pl(16)
-          .child(v_flex().id("team-form").flex_1().min_h(0).overflow_y_scrollbar().pr(4)
+          .child(v_flex().id("team-form").flex_1().min_h(0).overflow_y_scrollbar().pr(10)
             .child(h_flex().gap(10)
               .child(v_flex().flex_1().child(label("Name")).child(field(this.states.name, this.focusedField === "name")))
               .child(v_flex().flex_1().child(label("Role")).child(field(this.states.role, this.focusedField === "role"))))
-            .child(label("Program"))
-            .child(progItems.length ? chips("pg", progItems, c.program, (id, cx) => { this.current.program = id; this.dirty = true; cx.notify(); }) : div().text_size(12).text_color(tm.dim).child("Looking for installed agents…"))
-            .child(label("Model (passed as --model)"))
-            .child(field(this.states.model, this.focusedField === "model"))
-            .child(label("Extra arguments (added after the model, on every machine)"))
+            .child(h_flex().pt(10).gap(10).items_center()
+              .child(div().text_size(11).text_color(tm.dim).child("Color"))
+              .child(h_flex().gap(6).children(PALETTE.map((name) => div().id(`cl-${name}`).w(18).h(18).rounded_full().bg(colorOf(tm, name)).cursor_pointer()
+                .border_2().border_color(c.color === name ? tm.foreground : tm.popover)
+                .on_click((_e, cx) => { this.current.color = name; this.dirty = true; cx.notify(); })))))
+            .child(section(`Runs on ${where}`))
+            .child(div().pb(5).text_size(11).text_color(tm.dim).child("Program"))
+            .child(progItems.length ? chips("pg", progItems, c.program, (id, cx) => { if (id !== c.program) { const saved = list.find((m) => m.id === c.id); this.current.model = saved?.program === id ? saved.model ?? "" : ""; } this.current.program = id; this.dirty = true; this.fetchCatalogs(cx, [id]); cx.notify(); }) : div().text_size(12).text_color(tm.dim).child(`Looking for installed agents on ${where}…`))
+            .child(div().pt(4).text_size(10.5).text_color(tm.dim).child(programsReady(this.machine) ? `Agents installed on ${where}. Install another one there and reopen Teams to see it.` : `Checking which agents are installed on ${where}…`))
+            .child(label("Model"))
+            .child(this.modelPicker("model", c.program))
+            .child(this.modelNotice("model", c.program))
+            .child(label("Extra arguments"))
             .child(field(this.states.args, this.focusedField === "argsText"))
+            .child(div().pt(4).text_size(10.5).text_color(tm.dim).child("Added after the model on every start."))
+            .child(h_flex().pt(14).gap(20).items_center()
+              .child(v_flex().min_w(0).gap(2)
+                .child(div().text_size(12).font_medium().text_color(tm.foreground).child("Tasks at once"))
+                .child(div().text_size(10.5).text_color(tm.dim).child("With worktrees, each task has its own checkout.")))
+              .child(this.capacityStepper()))
             .child(this.fallbackForm(c, known, tm))
-            .child(label("Tasks at once (with worktrees, each task has its own checkout)"))
-            .child(div().w(90).child(field(this.states.capacity, this.focusedField === "capacityText")))
-            .child(label("Secrets"))
-            .child(this.secretsForm(tm))
-            .child(label("Brief"))
-            .child(this.states.brief.render(cx, { focused: this.focusedField === "brief" }))
-            .child(div().pt(5).text_size(10.5).text_color(tm.dim).child(!(c.brief ?? "").trim()
-              ? "What this member does, how, and when to hand off. Markdown; the preview shows it rendered."
-              : "cmd-b, cmd-i, cmd-e, cmd-k format the selection. The agent reads it at the top of brief.md, so use ## or deeper."))
-            .child(label("May hand off to"))
-            .child(list.filter((m) => m.id !== c.id).length
-              ? chips("ho", list.filter((m) => m.id !== c.id).map((m) => ({ id: m.id, label: `${m.name} · ${m.role}`, color: m.color })), c.handoffs, (id, cx) => {
+            .child(section("Hand-offs"))
+            .child(div().pb(6).text_size(11).text_color(tm.dim).child(`Who ${c.name.trim() || "this member"} may pass a task to when done.`))
+            .child(others.length
+              ? chips("ho", others.map((m) => ({ id: m.id, label: `${m.name} · ${m.role}`, color: m.color })), c.handoffs, (id, cx) => {
                   const h = this.current.handoffs;
                   this.current.handoffs = h.includes(id) ? h.filter((x) => x !== id) : [...h, id];
                   this.dirty = true; cx.notify();
                 }, { multi: true })
               : div().text_size(12).text_color(tm.dim).child("Nobody else on the team yet."))
-            .child(label("Color"))
-            .child(h_flex().gap(6).children(PALETTE.map((name) => div().id(`cl-${name}`).w(18).h(18).rounded_full().bg(colorOf(tm, name)).cursor_pointer()
-              .border_2().border_color(c.color === name ? tm.foreground : tm.popover)
-              .on_click((_e, cx) => { this.current.color = name; this.dirty = true; cx.notify(); })))))
+            .child(section("Secrets"))
+            .child(this.secretsForm(tm))
+            .child(section("Brief"))
+            .child(this.states.brief.render(cx, { focused: this.focusedField === "brief" }))
+            .child(div().pt(5).pb(8).text_size(10.5).text_color(tm.dim).child(!(c.brief ?? "").trim()
+              ? "What this member does, how, and when to hand off. Markdown; the preview shows it rendered."
+              : "cmd-b, cmd-i, cmd-e, cmd-k format the selection. The agent reads it at the top of brief.md, so use ## or deeper.")))
           .when(Boolean(this.error), (el) => el.child(div().pt(8).text_size(12).text_color(tm.blocked).child(this.error)))
           .child(h_flex().pt(12).gap(8).items_center()
             .child(button("remove", "Remove", (_e, cx) => this.remove(cx), { danger: true }))
             .child(div().flex_1())
-            .when(this.dirty, (el) => el.child(div().text_size(11).text_color(tm.dim).child("unsaved changes")))
+            .when(this.dirty, (el) => el.child(div().text_size(11).text_color(tm.dim).child("unsaved changes"))
+              .child(button("undo", "Undo changes", (_e, cx) => this.undo(cx))))
             .child(button("save", "Save", (_e, cx) => this.save(cx), { primary: true, disabled: !this.dirty })));
     return v_flex().id("team-view").track_focus(this.handle)
-      .on_key_down((e, cx) => { if (e.key === "escape") { this.close(cx); cx.stop_propagation(); } })
+      .on_key_down((e, cx) => {
+        if (e.key !== "escape") return;
+        cx.stop_propagation();
+        // Escape in an open model picker closes only the picker.
+        // The popover may close itself before this sees the key: a picker that
+        // closed a moment ago took this Escape too.
+        if (this.picker || Date.now() - (this.pickerClosedAt ?? 0) < 150) { this.picker = null; cx.notify(); return; }
+        this.close(cx);
+      })
       .size_full().p(18).bg(tm.popover).text_color(tm.foreground).text_size(12.5)
       .child(titleRow("Teams", h_flex().items_center().gap(8).child(closeButton("close", (_e, cx) => this.close(cx))).child(button("done", "Done", (_e, cx) => this.close(cx)))))
       .child(this.library(cx))

@@ -11,6 +11,7 @@
 import { shared, setShared, spaces as spacesNow, panes as panesNow, machines, exec, appHome, readTextFile, knownAgents, notify, run, focused, window, playSound } from "herdr";
 import * as fs from "fs/promises";
 import { osOf, serviceHint, UNIT, systemdUnit, LINUX_SERVICE, PICK_LINUX } from "./platform.js"; // Linux (LINUX.md)
+import { parseCodexCatalog, claudeAliases } from "./models.js";
 
 export const MOD = "board";
 export const PROTOCOL = 2;
@@ -633,12 +634,57 @@ export const ago = (ms) => {
 
 // ---- programs ----
 
-let known = null;
-export async function programs() {
-  if (!known) { try { known = await knownAgents(); } catch { known = []; } }
-  return known;
+// The agents Herdr knows, with whether each is installed, per machine ("" is
+// this one). `fresh` asks again (Teams does on open, so a new install shows);
+// the old list stays until the answer. A failed check on another machine is
+// not kept, so the next call asks again.
+const known = {};
+export async function programs(machine = null, { fresh = false } = {}) {
+  const k = machine ?? "";
+  if (known[k] && !fresh) return known[k];
+  try { known[k] = await knownAgents(machine ? { on: machine } : {}); }
+  catch { if (!machine && !known[k]) known[k] = []; }
+  return known[k] ?? [];
 }
-export const knownNow = () => known ?? [];
+export const knownNow = (machine = null) => known[machine ?? ""] ?? [];
+export const programsReady = (machine = null) => Boolean(known[machine ?? ""]);
+
+// ---- model catalogs (models.js reads them) ----
+//
+// Per machine and program, asked once per Teams open: the program's own list
+// of models, run through that machine's login shell with the member's real
+// command (programs.json can change it). Codex: `codex debug models`, else its
+// models_cache.json. Claude Code: the aliases its --help names. Others: none.
+const catalogs = {}; // "<machine>|<program>" -> catalog | null
+const asking = {};
+const q1s = (v) => `'${String(v).replace(/'/g, "'\\''")}'`;
+async function loginSh(machine, cmd) {
+  const r = await exec("sh", ["-c", 'exec "${SHELL:-/bin/sh}" -lc "$1"', "sh", cmd], { on: machine, timeout: 20000 });
+  return r.code === 0 ? r.stdout : null;
+}
+export async function modelCatalog(machine, program, { fresh = false } = {}) {
+  const k = `${machine ?? ""}|${program}`;
+  if (k in catalogs && !fresh) return catalogs[k];
+  if (asking[k]) return asking[k];
+  const run = knownNow(machine).find((p) => p.key === program)?.run ?? knownNow().find((p) => p.key === program)?.run ?? [program];
+  const bin = String(run[0] ?? program);
+  const base = bin.split("/").pop();
+  asking[k] = (async () => {
+    try {
+      if (program === "codex" || base === "codex") {
+        let cat = parseCodexCatalog((await loginSh(machine, `${q1s(bin)} debug models`)) ?? "");
+        if (!cat) cat = parseCodexCatalog((await loginSh(machine, 'cat "${CODEX_HOME:-$HOME/.codex}/models_cache.json"')) ?? "");
+        return cat;
+      }
+      if (program === "claude" || base === "claude") return claudeAliases((await loginSh(machine, `${q1s(bin)} --help`)) ?? "");
+      return null;
+    } catch { return k in catalogs ? catalogs[k] : null; }
+  })();
+  try { catalogs[k] = await asking[k]; } finally { delete asking[k]; }
+  return catalogs[k];
+}
+export const catalogNow = (machine, program) => catalogs[`${machine ?? ""}|${program}`] ?? null;
+export const catalogAsked = (machine, program) => `${machine ?? ""}|${program}` in catalogs;
 // The run commands the engines use for each program (programs.json's `run`).
 export const programTable = () => Object.fromEntries(knownNow().filter((p) => p.run).map((p) => [p.key, { name: p.name, run: p.run }]));
 
