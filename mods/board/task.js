@@ -2,8 +2,8 @@
 // history, runs and the actions the person takes on it.
 import { View, div, svg, PathBuilder, Background } from "gpui-kit";
 import { v_flex, h_flex, InputState, TextView, ScrollHandle, Popover } from "gpui-base";
-import { theme, spaces, props, closeOverlay, openOverlay, run, exec, settings, notify } from "herdr";
-import { boardMates, depsOpen, DEP_DONE, depLoops, MOD, unblockInTab, COLUMNS, tasks, task, team, member, column, activeRun, liveStatus, runStatus, runLimit, updateTask, newTask, removeTask, removeTaskDir, where, launch, restart, endRun, tidy, goTo, paneOf, isLive, leftOver, nudge, reply, place, taskDir, knownNow, programs, ago, uid, attachments, copyIn, attach, detach, filesDir, pickFiles, openFile, removeWorktree, ctxOfTask, boardOfSpace, fileOf, homeNow, attachmentSrc } from "./state.js";
+import { theme, spaces, props, closeOverlay, openOverlay, run, exec, settings, notify, window } from "herdr";
+import { boardMates, depsOpen, DEP_DONE, depLoops, MOD, unblockInTab, COLUMNS, tasks, task, team, member, column, activeRun, liveStatus, runStatus, runLimit, updateTask, newTask, removeTask, removeTaskDir, where, launch, restart, endRun, tidy, goTo, paneOf, isLive, leftOver, nudge, reply, place, taskDir, knownNow, programs, ago, uid, attachments, copyIn, attach, detach, filesDir, pickFiles, openFile, removeWorktree, ctxOfTask, boardOfSpace, fileOf, homeNow, attachmentSrc, busyOn } from "./state.js";
 import { button, tiny, label, field, fileChip, memberChip, programIcon, statusGlyph, STATUS_WORDS, section, chips, titleRow, closeButton, colorOf, dot } from "./ui.js";
 import { MarkdownEditor } from "./mdeditor.js";
 import { TextBlocks } from "./textblock.js";
@@ -63,6 +63,12 @@ export class TaskView extends View {
     });
     cx.timer.after(60, prs);
     cx.timer.every(60000, prs);
+    // A running run's bar ends "now": redraw it every 30 s while one runs and
+    // the window shows (engine changes redraw at once anyway).
+    cx.timer.every(30000, (cx) => {
+      const t = this.id ? task(this.id) : null;
+      if (window()?.visible !== false && (t?.runs ?? []).some((r) => !r.ended)) cx.notify();
+    });
     // The Files icon shows once the task has a folder (the engine makes it on the first start).
     const dir = (cx) => cx.spawn(async (cx) => {
       const t = this.id ? task(this.id) : null;
@@ -348,7 +354,7 @@ export class TaskView extends View {
   // below: when and how long, its result, its history, and its session.
   timeline(t) {
     const tm = theme();
-    const runs = t.runs ?? [];
+    const runs = [...(t.runs ?? []), ...this.waitingRuns(t)];
     if (!runs.length) return div().text_size(12).text_color(tm.dim).child("Nobody has worked on it yet.");
     const now = Date.now();
     const zoom = Number(settings()?.zoom) || 1;
@@ -356,7 +362,7 @@ export class TaskView extends View {
     const prog = (r) => knownNow().find((p) => p.key === r.program) ?? null;
     const W = Math.max(240, this.tlWidth ?? 640);
     // Many short runs: too narrow for names, so one thin row per member instead.
-    if (runs.length > 12 || (W - 20) / runs.length < 52) return this.compactTimeline(t, withWaits, now, W);
+    if (runs.length > 12 || (W - 20) / runs.length < 52) return this.compactTimeline(t, runs, withWaits, now, W);
     const l = timelineLayout(withWaits, now, W - 20);
     const BAR = 36, LANE = 44, PADX = 10, PADY = 10;
     const trackH = l.lanes * LANE - (LANE - BAR) + PADY * 2;
@@ -369,6 +375,7 @@ export class TaskView extends View {
       .child(div().text_size(10).text_color(tm.dim).child(span(k.ms))));
     const bars = l.bars.map((b) => {
       const r = byId.get(b.id);
+      if (r.waiting) return this.waitBar(r, b, { x: PADX + b.x, y: PADY + b.lane * LANE, h: BAR, on: sel?.id === r.id, label: true });
       const m = member(r.member);
       const color = colorOf(tm, m?.color);
       const going = !r.ended;
@@ -413,14 +420,13 @@ export class TaskView extends View {
             .on_size_change((size, cx) => { const w = Math.floor(size.width / zoom); if (w !== this.tlWidth) { this.tlWidth = w; cx.notify(); } })
             .children([...grid, ...breaks, ...bars, ...joints]))
           .child(div().relative().w_full().h(16).children(axis))))
-      .when(Boolean(sel), (el) => el.child(this.runCard(t, sel, now)));
+      .when(Boolean(sel), (el) => el.child(sel.waiting ? this.waitCard(t, sel, now) : this.runCard(t, sel, now)));
   }
 
   // The small timeline when it is crowded: a thin row per member, names on the
   // left, no text in the bars; the run card below works the same.
-  compactTimeline(t, withWaits, now, W) {
+  compactTimeline(t, runs, withWaits, now, W) {
     const tm = theme();
-    const runs = t.runs ?? [];
     const zoom = Number(settings()?.zoom) || 1;
     const NAMES = 64, BAR = 10, ROW = 16, PADX = 8, PADY = 8;
     const l = timelineLayout(withWaits, now, Math.max(120, W - NAMES - PADX * 2 - 2), { breakPx: 26 });
@@ -438,6 +444,7 @@ export class TaskView extends View {
       .child(div().text_size(9.5).text_color(tm.dim).child("⋯")));
     const bars = l.bars.map((b) => {
       const r = byId.get(b.id);
+      if (r.waiting) return this.waitBar(r, b, { x: PADX + b.x, y: PADY + rowOf.get(r.member) * ROW, h: BAR, on: sel?.id === r.id, label: false });
       const m = member(r.member);
       const color = colorOf(tm, m?.color);
       const going = !r.ended;
@@ -467,7 +474,7 @@ export class TaskView extends View {
             .child(names.h_full().border_r(1).border_color(tm.border))
             .child(div().flex_1().relative().h_full().children([...grid, ...breaks, ...bars])))
           .child(div().relative().w_full().h(16).children(axis))))
-      .when(Boolean(sel), (el) => el.child(this.runCard(t, sel, now)));
+      .when(Boolean(sel), (el) => el.child(sel.waiting ? this.waitCard(t, sel, now) : this.runCard(t, sel, now)));
   }
 
   // The timeline's full view (a window of its own): a row per member with its
@@ -475,7 +482,7 @@ export class TaskView extends View {
   // horizontal scroll, and the run card below.
   fullTimeline(t) {
     const tm = theme();
-    const runs = t.runs ?? [];
+    const runs = [...(t.runs ?? []), ...this.waitingRuns(t)];
     const now = Date.now();
     const zoom = Number(settings()?.zoom) || 1;
     const factor = this.tlZoom ?? 1;
@@ -518,6 +525,7 @@ export class TaskView extends View {
     });
     const bars = l.bars.map((b) => {
       const r = byId.get(b.id);
+      if (r.waiting) return this.waitBar(r, b, { x: PADX + b.x, y: yOf(r), h: BAR, on: sel?.id === r.id, label: true });
       const m = member(r.member);
       const color = colorOf(tm, m?.color);
       const going = !r.ended;
@@ -544,6 +552,7 @@ export class TaskView extends View {
     const totals = new Map(order.map((id) => [id, { n: 0, ms: 0 }]));
     for (const b of l.bars) {
       const r = byId.get(b.id);
+      if (r.waiting) continue;
       const waited = waitsOf(r, t.history).reduce((n, [a, z]) => n + ((z ?? b.end) - a), 0);
       const tt = totals.get(r.member); tt.n++; tt.ms += Math.max(0, b.end - b.start - waited);
     }
@@ -552,7 +561,7 @@ export class TaskView extends View {
       const tt = totals.get(id);
       return v_flex().h(ROW).pt(2).px(10).gap(1)
         .child(h_flex().gap(6).items_center().child(dot(colorOf(tm, m?.color), 8)).child(div().truncate().text_size(12.5).font_medium().text_color(tm.foreground).child(m?.name ?? id)))
-        .child(div().pl(14).text_size(10.5).text_color(tm.dim).child(`${m?.role ? `${m.role} · ` : ""}${tt.n} run${tt.n === 1 ? "" : "s"} · ${span(tt.ms)}`));
+        .child(div().pl(14).text_size(10.5).text_color(tm.dim).child(`${m?.role ? `${m.role} · ` : ""}${tt.n ? `${tt.n} run${tt.n === 1 ? "" : "s"} · ${span(tt.ms)}` : "waiting to start"}`));
     }));
     const first = Math.min(...runs.map((r) => r.started));
     const last = Math.max(...runs.map((r) => r.ended ?? now));
@@ -563,7 +572,7 @@ export class TaskView extends View {
     return v_flex().size_full().gap(10)
       .child(titleRow(`Timeline · ${t.title}`, closeButton("ft-close", () => this.close())))
       .child(h_flex().gap(14).items_center().text_size(11.5).text_color(tm.muted)
-        .child(div().child(`${runs.length} run${runs.length === 1 ? "" : "s"} · ${stamp(first)} to ${runs.some((r) => !r.ended) ? "now" : stamp(last)} · ${span(last - first)} in all`))
+        .child(div().child(`${(t.runs ?? []).length} run${(t.runs ?? []).length === 1 ? "" : "s"} · ${stamp(first)} to ${runs.some((r) => !r.ended) ? "now" : stamp(last)} · ${span(last - first)} in all`))
         .child(h_flex().gap(6).items_center().child(div().w(18).h(10).rounded(2).child(globalThis.window.paint_path(RECT(), Background.pattern_slash(shade(tm.blocked, "77"), 2, 5)).absolute().top(0).left(0).size_full()).relative()).child("waiting for you"))
         .child(h_flex().gap(6).items_center().child(div().w(18).h(10).rounded(2).relative().child(globalThis.window.paint_path(RECT(), Background.pattern_slash(shade(tm.muted, "66"), 2, 5)).absolute().top(0).left(0).size_full())).child("at a usage limit"))
         .child(div().flex_1())
@@ -577,7 +586,46 @@ export class TaskView extends View {
             .child(div().relative().w(W).h(22).border_t(1).border_color(tm.border).children(axis)))))
       .child(div().text_size(11).font_semibold().text_color(tm.dim).pt(4).child("EVERY RUN"))
       .child(v_flex().id("ft-list").flex_1().min_h(0).gap(4).pr(8).overflow_y_scrollbar().track_scroll(this.ftList)
-        .children(runs.map((r, i) => (r.id === sel?.id ? this.runCard(t, r, now) : this.runLine(t, r, i, now)))));
+        .children(runs.map((r, i) => (r.waiting ? this.waitCard(t, r, now) : r.id === sel?.id ? this.runCard(t, r, now) : this.runLine(t, r, i, now)))));
+  }
+
+  // ---- a task that waits for its member ----
+
+  // A task handed to a member who works on another task waits: a run-like entry
+  // from the hand-off to now, drawn dashed. None while a run goes.
+  waitingRuns(t) {
+    if (!t.queued || t.column !== "doing" || activeRun(t)) return [];
+    const m = member(t.assignee);
+    if (!m) return [];
+    const since = Math.max(0, ...(t.runs ?? []).map((r) => r.ended ?? 0)) || t.updated || Date.now();
+    const on = busyOn(m.id, t);
+    return [{ id: "__waiting", member: m.id, started: since, ended: null, waiting: true, waits: [], limits: [],
+      text: on.length ? `Waits for ${m.name}, who works on "${on[0].title}"` : `Waits for ${m.name} to start: on the next pass`, other: on[0]?.id ?? null }];
+  }
+
+  waitBar(r, b, { x, y, h, on, label }) {
+    const tm = theme();
+    const m = member(r.member);
+    const color = colorOf(tm, m?.color);
+    return div().id(`tw-${b.lane}-${Math.round(b.x)}`).absolute().left(x).top(y).w(b.w).h(h).rounded(h > 20 ? 6 : 3).overflow_hidden()
+      .border_1().border_dashed().border_color(on ? color : tm.muted).cursor_pointer()
+      .loop("opacity", { from: 0.55, to: 1, period: 2400 })
+      .tooltip(r.text)
+      .on_click((_e, cx) => { this.tlSel = r.id; cx.notify(); })
+      .when(label && b.w > 60, (el) => el.child(div().absolute().left(8).top(0).right(4).h_full().flex().items_center()
+        .child(div().truncate().text_size(11).text_color(tm.muted).child(`${m?.name ?? "?"} · waiting`))));
+  }
+
+  waitCard(t, w, now) {
+    const tm = theme();
+    const m = member(w.member);
+    return v_flex().gap(8).p(12).rounded(9).border_1().border_dashed().border_color(tm.border).bg(tm.surface)
+      .child(h_flex().gap(10).items_center()
+        .child(memberChip(m, { short: true }))
+        .child(div().text_size(11.5).text_color(tm.muted).child(`has the task, waiting since ${when(w.started)} · ${span(now - w.started)}`))
+        .child(div().flex_1())
+        .when(Boolean(w.other), (el) => el.child(tiny("tw-other", "Open that task", () => openOverlay({ mod: MOD, kind: "dialog", width: 700, height: 740, props: { view: "task", id: w.other } })))))
+      .child(div().text_size(12).text_color(tm.foreground).child(`${w.text}. It starts here when that one is done.`));
   }
 
   // One run in the full view's list, folded: a click opens its card.
@@ -702,11 +750,14 @@ export class TaskView extends View {
     const canStart = Boolean(m) && !active && !depsOpen(t).length;
     const needsYou = Boolean(t.attention) || status === "blocked";
     // Joined buttons: the running agent's (Restart, Nudge) and the task's (Assign, column, Edit).
-    const seg = (id, text, action, opts = {}) => div().id(id).h(28).px(11).flex().items_center().text_size(12).font_medium()
+    // A menu's caret: the same icon size open (up) and closed (down).
+    const caret = (open) => svg(`mods/${MOD}/${open ? "chevron-up" : "chevron-down"}.svg`).size(12).flex_none().text_color(tm.muted);
+    const seg = (id, text, action, opts = {}) => div().id(id).h(28).px(11).flex().items_center().gap(5).text_size(12).font_medium()
       .text_color(tm.foreground).when(Boolean(opts.on), (el) => el.bg(tm.selected))
       .when(opts.disabled, (el) => el.opacity(0.45))
       .when(!opts.disabled, (el) => el.cursor_pointer().hover((x) => x.bg(tm.hover)).on_click((e, cx) => { cx.stop_propagation(); action(e, cx); }))
-      .child(text);
+      .child(text)
+      .when(opts.caret !== undefined, (el) => el.child(caret(opts.caret)));
     const group = (items) => h_flex().flex_none().rounded(7).border_1().border_color(tm.input).bg(tm.raised).overflow_hidden()
       .children(items.filter(Boolean).map((it, i) => (i ? it.border_l(1).border_color(tm.input) : it)));
     const deleteLabel = !this.confirmDelete ? "Delete task…" : !this.wtCheck ? "Checking…" : this.wtCheck.wts.length ? "Delete task and worktree" : "Really delete";
@@ -735,7 +786,7 @@ export class TaskView extends View {
       .on_open_change((o, cx) => { this.moreOpen = o; if (!o) this.confirmDelete = false; cx.notify(); })
       .trigger(h_flex().id("more").h(30).px(11).items_center().rounded(7).flex_none().cursor_pointer()
         .border_1().border_color(tm.input).bg(this.moreOpen ? tm.hover : tm.raised).hover((x) => x.bg(tm.hover))
-        .text_size(12).font_medium().text_color(tm.foreground).child(`More ${this.moreOpen ? "▴" : "▾"}`))
+        .gap(5).text_size(12).font_medium().text_color(tm.foreground).child("More").child(caret(Boolean(this.moreOpen))))
       .content(v_flex().w(240).p(4).gap(2).rounded(9).border_1().border_color(tm.border).bg(tm.popover).shadow_lg()
         .when(leftovers, (el) => el.child(item("tidy", "Close finished runs", (_e, cx) => { this.moreOpen = false; this.run(cx, () => tidy(task(t.id))); })))
         .when(leftovers, (el) => el.child(div().h(1).mx(6).my(2).bg(tm.border)))
@@ -749,8 +800,8 @@ export class TaskView extends View {
         seg("nudge", "Nudge", (_e, cx) => this.run(cx, () => nudge(task(t.id))), { disabled: this.busy }),
       ])))
       .child(group([
-        seg("assign", `Assign ${this.pick === "assign" ? "▴" : "▾"}`, (_e, cx) => { this.pick = this.pick === "assign" ? null : "assign"; cx.notify(); }, { on: this.pick === "assign" }),
-        seg("move", `${col.name} ${this.pick === "move" ? "▴" : "▾"}`, (_e, cx) => { this.pick = this.pick === "move" ? null : "move"; cx.notify(); }, { on: this.pick === "move" }),
+        seg("assign", "Assign", (_e, cx) => { this.pick = this.pick === "assign" ? null : "assign"; cx.notify(); }, { on: this.pick === "assign", caret: this.pick === "assign" }),
+        seg("move", col.name, (_e, cx) => { this.pick = this.pick === "move" ? null : "move"; cx.notify(); }, { on: this.pick === "move", caret: this.pick === "move" }),
         seg("edit", "Edit", (_e, cx) => { this.editing = true; this.title.set_value(t.title); this.desc.setValue(t.description ?? ""); this.hint = ""; this.draft = { ...this.draft, title: t.title, description: t.description ?? "", space: t.space, assignee: t.assignee, column: t.column, dependsOn: [...(t.dependsOn ?? [])] }; cx.notify(); this.title.focus(); }),
       ]))
       .child(div().flex_1())
