@@ -19,6 +19,11 @@ Kelpie is a software factory for coding agents in the [Herdr](https://herdr.dev)
 
 A task's full timeline: a row per member with their runs and time worked, an arrow for each hand-off, the time spent waiting for you, at a usage limit and while the machine was busy hatched (here Bo waits for the machine, then moves from Claude Code to Codex), zoom, and every run listed below.
 
+| | |
+|---|---|
+| ![The Watch tab](screenshots/watch.png) | ![The Team tab](screenshots/team.png) |
+| The Watch tab: every task on every board and machine, sorted by how much it needs you. A task that needs you (with Unblock ↗), one paused at a usage limit, the agents working now, a task waiting for a busy member, Review, and what finished today | The Team tab: each team's last 8 hours as a Gantt chart, a row per member and a bar per run, colored by task, so one task moves down the rows as it is handed on. The time waited for you and at a usage limit is hatched, and Bo is marked because a task waits for him while Tess is idle |
+
 ## Install
 
 1. Copy the `mods/board/` folder into `~/.config/herdr-app/mods/`.
@@ -59,6 +64,7 @@ Read this before you install it:
 - **Tasks at once** (in Teams) sets how many tasks a member works on at the same time. It counts per board.
 - **Unblock in tab ↗** (on a card that needs you, and in its task dialog) opens a tab with Claude in the space of the task's own worktree (a new one if none is open), or in the task's space for a task without a worktree. It writes `UNBLOCK.md` into the task folder first: why the task needs you, the waiting question, the description, the team, every run and hand-off, and the notes to read. The session talks it through with you and acts on the board only after you agree.
 - **Pull requests** in a task's dialog lists every GitHub PR its agents linked (in the description, the hand-offs or the results), with its title and whether it is a draft, open, merged or closed. A click opens it. It needs `gh` signed in on the Mac with the app.
+- **Board watch** and **Board team** (in Herdr's command palette, or "Watch list in a tab" and "Team roster in a tab" in the board's menu) open a tab in the space you are in. Both cover every board on every machine. Watch lists the tasks that need you, are paused, run, wait for a member, are in Review or finished today. Team shows each team's runs over the last 8 hours, 24 hours, 3 days or 7 days; hover a bar to light up its task's other runs, click it to open the task.
 - **Board setup and notes…** sets a command for each new worktree, for example `npm ci`. It also holds notes for every agent's brief, and your standing answers to questions that agents ask often.
 
 `mods/board/README.md` describes how it is built, and `RECIPE.md` describes how to build it from scratch.

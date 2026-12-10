@@ -7,6 +7,7 @@ import { depsOpen, depsLine, DEP_DONE, unblockInTab, COLUMNS, MOD, tasks, tasksO
 import { button, tiny, memberChip, programIcon, statusGlyph, STATUS_WORDS, colorOf, dot, SPINNER } from "./ui.js";
 import { noteOf, plain, clip } from "./note.js";
 import { limitLine } from "./limit.js";
+import { openWatch } from "./watch.js";
 
 const CARD_W = 250;
 const PR_SHOWN = 2; // PR numbers a card shows before "+N"
@@ -306,6 +307,12 @@ export class Board extends View {
       .child(h_flex().id("teams-open").items_center().px(10).py(6).rounded(6).cursor_pointer().hover((st) => st.bg(tm.hover))
         .on_click((_e, cx) => { this.menu = false; cx.notify(); this.openTeams(); })
         .child(div().text_size(12).text_color(tm.muted).child("Teams…")))
+      .child(h_flex().id("watch-open").items_center().px(10).py(6).rounded(6).cursor_pointer().hover((st) => st.bg(tm.hover))
+        .on_click((_e, cx) => { this.menu = false; cx.notify(); openWatch(); })
+        .child(div().text_size(12).text_color(tm.muted).child("Watch list in a tab")))
+      .child(h_flex().id("team-open").items_center().px(10).py(6).rounded(6).cursor_pointer().hover((st) => st.bg(tm.hover))
+        .on_click((_e, cx) => { this.menu = false; cx.notify(); openWatch("Team"); })
+        .child(div().text_size(12).text_color(tm.muted).child("Team roster in a tab")))
       .child(h_flex().id("boards-open").items_center().px(10).py(6).rounded(6).cursor_pointer().hover((st) => st.bg(tm.hover))
         .on_click((_e, cx) => { this.menu = false; cx.notify(); openOverlay({ mod: MOD, kind: "dialog", width: 760, height: 620, props: { view: "boards" } }); })
         .child(div().text_size(12).text_color(tm.muted).child("Boards…")))

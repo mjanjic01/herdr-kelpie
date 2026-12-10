@@ -1,0 +1,253 @@
+// The Team roster, a tab (palette "Board team"). A Gantt chart per team
+// that a board with tasks uses, on every machine: one row per member, each run
+// a bar from its start to its end on a real time axis, so idle time shows as
+// gaps. Bars are colored by task, so a task's way through the team (planner,
+// builder, reviewer, tester) reads as one color moving down the rows; hovering
+// a bar lights up every bar of that task. Time a run waited for the person is
+// hatched red, time at a usage limit hatched grey.
+import { View, div, PathBuilder, Background } from "gpui-kit";
+import { v_flex, h_flex } from "gpui-base";
+import { theme, openOverlay } from "herdr";
+import { MOD, PALETTE, served, stateOf, tasks, activeRun, runStatus, member, ctxOfTask, boardById, capacityOf } from "./state.js";
+import { statusGlyph, section, titleRow, dot, colorOf, chips } from "./ui.js";
+import { waitsOf, limitsOf, span } from "./timeline.js";
+import { namePanes } from "./watch.js";
+
+const WINDOWS = [
+  { id: "8h", label: "8 h", ms: 8 * 3600000, step: 3600000 },
+  { id: "24h", label: "24 h", ms: 24 * 3600000, step: 3 * 3600000 },
+  { id: "3d", label: "3 days", ms: 3 * 86400000, step: 12 * 3600000 },
+  { id: "7d", label: "7 days", ms: 7 * 86400000, step: 86400000 },
+];
+const NAME_W = 150;  // the member column
+const BAR = 16;      // a bar's height
+const LANE = 20;     // a lane's height (bar and gap)
+const PADY = 6;      // above and below a member's lanes
+// A task's color: the same on every redraw, spread over the palette.
+const colorKey = (key) => { let h = 0; for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) >>> 0; return PALETTE[h % PALETTE.length]; };
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+const since = (ms) => (ms ? span(Math.max(0, Date.now() - ms)) : "");
+const base = (p) => (p ? p.split("/").filter(Boolean).pop() : null);
+const hhmm = (ms) => new Date(ms).toTimeString().slice(0, 5);
+const stamp = (ms) => {
+  const d = new Date(ms);
+  return new Date().toDateString() === d.toDateString() ? hhmm(ms) : `${DAYS[d.getDay()]} ${hhmm(ms)}`;
+};
+const shade = (c, a) => (/^#[0-9a-f]{6}$/i.test(c ?? "") ? `${c}${a}` : c);
+const RECT = () => PathBuilder.fill().move_to("0%", "0%").line_to("100%", "0%").line_to("100%", "100%").line_to("0%", "100%").close().build();
+const hatch = (color) => globalThis.window.paint_path(RECT(), Background.pattern_slash(color, 2, 6)).absolute().top(0).left(0).size_full();
+
+// Each team a board with tasks uses, per machine: its tasks and, per member,
+// the runs in the window [from, now], their lanes, what runs now and what waits.
+export function rosterOf(machines, stateOfM, allTasks, memberOf, from, now = Date.now()) {
+  const out = [];
+  for (const machine of machines) {
+    const st = stateOfM(machine);
+    if (!st) continue;
+    const used = new Map(); // team id -> board ids
+    for (const b of st.boards ?? []) if (b.team) used.set(b.team, [...(used.get(b.team) ?? []), b.id]);
+    for (const team of st.teams ?? []) {
+      const boards = used.get(team.id);
+      if (!boards?.length) continue;
+      const mine = allTasks.filter((t) => (t.machine ?? null) === machine && boards.includes(t.board));
+      if (!mine.length) continue; // a board with no tasks yet: nothing to show for its team
+      const members = team.members.map((m) => {
+        const bars = [];
+        const queue = [];
+        let running = 0;
+        let last = 0;
+        for (const t of mine) {
+          const live = activeRun(t);
+          if (live?.member === m.id) running++;
+          else if (!live && t.column === "doing" && memberOf(t)?.id === m.id) queue.push(t);
+          for (const r of t.runs ?? []) {
+            if (r.member !== m.id || !r.started) continue;
+            if (r.ended) last = Math.max(last, r.ended);
+            const end = r.ended ?? (r === live ? now : r.started);
+            if (end < from) continue;
+            bars.push({ task: t, run: r, start: Math.max(from, r.started), end: Math.max(end, r.started + 1000), going: r === live });
+          }
+        }
+        bars.sort((a, b) => a.start - b.start);
+        // Overlapping runs (capacity above 1, or several boards) get lanes of their own.
+        const ends = [];
+        for (const b of bars) {
+          let lane = ends.findIndex((e) => e <= b.start);
+          if (lane < 0) { lane = ends.length; ends.push(0); }
+          ends[lane] = b.end;
+          b.lane = lane;
+        }
+        queue.sort((a, b) => (a.updated ?? 0) - (b.updated ?? 0));
+        const gate = st.limitGates?.[m.program];
+        return { member: m, bars, lanes: Math.max(1, ends.length), running, queue, last, limit: gate?.until > now ? gate.until : null };
+      });
+      for (const x of members) x.pileUp = x.queue.length > 0 && members.some((y) => y !== x && !y.running);
+      out.push({ machine, team, boards: boards.length, members });
+    }
+  }
+  return out;
+}
+
+export class RosterView extends View {
+  init(_props, cx) {
+    let saved = null;
+    try { saved = localStorage.getItem("roster.window"); } catch {}
+    this.window = WINDOWS.find((w) => w.id === saved) ?? WINDOWS[1];
+    this.width = 0;      // the root's width, from on_size_change
+    this.hover = null;   // "<machine>|<task id>" under the pointer: its bars light up
+    // The engines' changes redraw the chart; this moves "now" between them.
+    cx.timer.every(30000, (cx) => cx.notify());
+    cx.timer.every(2000, () => namePanes("Team", "All boards · Team"));
+  }
+
+  openTask(id) {
+    openOverlay({ mod: MOD, kind: "dialog", width: 700, height: 740, props: { view: "task", id } });
+  }
+  openMember(machine, team, id) {
+    openOverlay({ mod: MOD, kind: "dialog", width: 980, height: 660, props: { view: "teams", machine, team, id } });
+  }
+
+  // The left column: who, and what they do now.
+  nameCell(group, x, h) {
+    const tm = theme();
+    const m = x.member;
+    const statuses = x.bars.filter((b) => b.going).map((b) => (b.task.attention ? "blocked" : runStatus(b.run)));
+    const head = statuses.includes("blocked") ? "blocked" : statuses.includes("working") ? "working" : statuses.includes("limited") ? "limited" : statuses.find(Boolean) ?? null;
+    const now = x.limit ? `limit until ${hhmm(x.limit)}`
+      : x.running ? `${x.running} running${capacityOf(m) > 1 ? ` of ${capacityOf(m)}` : ""}`
+      : x.last ? `idle ${since(x.last)}` : "no runs yet";
+    return v_flex().id(`rn-${group.machine ?? ""}-${group.team.id}-${m.id}`).w(NAME_W).h(h).flex_none().justify_center().gap(1).pr(10).cursor_pointer()
+      .hover((s) => s.opacity(0.8)).tooltip(`${m.name}, ${m.role}: open in Teams`)
+      .on_click(() => this.openMember(group.machine, group.team.id, m.id))
+      .child(h_flex().items_center().gap(6)
+        .child(dot(colorOf(tm, m.color), 8))
+        .child(div().text_size(12.5).font_semibold().text_color(tm.foreground).child(m.name))
+        .child(div().min_w(0).truncate().text_size(10.5).text_color(tm.dim).child(m.role))
+        .child(div().flex_1())
+        .when(Boolean(head), (el) => el.child(statusGlyph(head, head === "working" ? 11 : 7))))
+      .child(div().pl(14).text_size(10.5).truncate().text_color(x.limit ? tm.muted : x.running ? tm.muted : tm.dim).child(now))
+      .when(x.queue.length > 0, (el) => el.child(div().pl(14).text_size(10.5).truncate().text_color(x.pileUp ? tm.done ?? tm.foreground : tm.dim)
+        .child(`${x.queue.length} waiting, oldest ${since(x.queue[0].updated)}`)));
+  }
+
+  // One member's row of bars across the window.
+  track(group, x, W, from, h) {
+    const tm = theme();
+    const ms = this.window.ms;
+    const px = (t) => ((t - from) / ms) * W;
+    const grid = this.ticks(from).map((t, i) => div().id(`rg-${group.machine ?? ""}-${x.member.id}-${i}`).absolute().top(0).left(px(t)).w(1).h(h)
+      .bg(shade(tm.border, new Date(t).getHours() === 0 ? "ff" : "66")));
+    const bars = x.bars.map((b) => {
+      const t = b.task;
+      const key = `${group.machine ?? ""}|${t.id}`;
+      const color = colorOf(tm, colorKey(key));
+      const x0 = px(b.start);
+      // A running bar is at least 8 px, so its pulsing end shows on long windows.
+      const w = Math.min(W - x0, Math.max(b.going ? 8 : 3, px(b.end) - x0));
+      const lit = this.hover === key;
+      const dim = this.hover && !lit;
+      const blocked = b.going && (Boolean(t.attention) || runStatus(b.run) === "blocked");
+      const at = (v) => Math.min(w, Math.max(0, px(v) - x0));
+      const spans = (list) => list.map(([a, z]) => ({ l: at(Math.max(a, from)), r: at(z ?? b.end) })).filter((s) => s.r - s.l > 1);
+      const waits = spans(waitsOf(b.run, t.history));
+      const limits = spans(limitsOf(b.run));
+      const label = w > 70 ? t.title || "Untitled" : "";
+      const res = b.run.result;
+      const to = res?.to ? member(res.to, ctxOfTask(t))?.name ?? res.to : null;
+      const tip = [
+        t.title || "Untitled",
+        base(boardById(group.machine, t.board)?.folder) ?? "board",
+        `${stamp(b.run.started)} to ${b.going ? "now" : stamp(b.run.ended ?? b.end)}`,
+        span((b.run.ended ?? Date.now()) - b.run.started),
+        res?.action ? (to ? `${res.action} to ${to}` : res.action) : null,
+        waits.length ? "waited for you" : null,
+        limits.length ? "at a usage limit" : null,
+      ].filter(Boolean).join(" · ");
+      return div().id(`rb-${key}-${b.run.id}`).absolute().left(x0).top(PADY + b.lane * LANE).w(w).h(BAR).rounded(4).overflow_hidden().cursor_pointer()
+        .bg(tm.background).border_1().border_color(blocked ? tm.blocked : lit ? tm.foreground : color)
+        .when(Boolean(dim), (el) => el.opacity(0.3))
+        .tooltip(tip)
+        .on_hover((over, cx) => {
+          if (over) this.hover = key; else if (this.hover === key) this.hover = null;
+          cx.notify();
+        })
+        .on_click(() => this.openTask(t.id))
+        .child(div().absolute().top(0).left(0).size_full().bg(shade(color, lit ? "cc" : "88")))
+        .children(waits.map((s, i) => div().id(`rbw-${key}-${b.run.id}-${i}`).absolute().top(0).left(s.l).w(s.r - s.l).h_full().child(hatch(shade(tm.blocked, "77")))))
+        .children(limits.map((s, i) => div().id(`rbl-${key}-${b.run.id}-${i}`).absolute().top(0).left(s.l).w(s.r - s.l).h_full().child(hatch(shade(tm.muted, "66")))))
+        .when(b.going, (el) => el.child(div().absolute().right(0).top(0).w(3).h_full().bg(color).loop("opacity", { from: 0.2, to: 1, period: 1400 })))
+        .when(Boolean(label), (el) => el.child(div().absolute().left(5).right(5).top(0).h_full().flex().items_center()
+          .child(div().min_w(0).truncate().text_size(10).text_color(tm.foreground).child(label))));
+    });
+    // A line between the names and the chart: a bar at the window's start is not read as part of the name.
+    return div().id(`rt-${group.machine ?? ""}-${group.team.id}-${x.member.id}`).relative().w(W).h(h).flex_none().border_l(1).border_color(tm.border)
+      .children(grid).children(bars);
+  }
+
+  // Round times across the window: hours, or midnights for the week.
+  ticks(from) {
+    const { ms, step } = this.window;
+    const tz = new Date(from).getTimezoneOffset() * 60000;
+    const out = [];
+    for (let t = Math.ceil((from - tz) / step) * step + tz; t <= from + ms; t += step) out.push(t);
+    return out;
+  }
+
+  axis(from, W) {
+    const tm = theme();
+    const label = (t) => (this.window.step >= 86400000 || new Date(t).getHours() === 0 ? DAYS[new Date(t).getDay()] : hhmm(t));
+    // The rows start 10 px in, past a 1 px border: the labels line up with their grid lines.
+    return h_flex().h(18).flex_none().pl(11)
+      .child(div().w(NAME_W).flex_none())
+      .child(div().relative().w(W).h_full().flex_none()
+        .children(this.ticks(from).filter((t) => ((t - from) / this.window.ms) * W < W - 64)
+          .map((t, i) => div().id(`ra-${i}`).absolute().top(0).left(((t - from) / this.window.ms) * W + 3).text_size(10).text_color(tm.dim).child(label(t))))
+        .child(div().absolute().top(0).right(0).text_size(10).text_color(tm.muted).child("now")));
+  }
+
+  render(_cx) {
+    const tm = theme();
+    const now = Date.now();
+    const from = now - this.window.ms;
+    const groups = rosterOf(served(), stateOf, tasks(), (t) => member(t.assignee, ctxOfTask(t)), from, now);
+    const many = groups.some((g) => g.machine);
+    // Machines with a team but no board with tasks: named, so their members are not taken for the ones shown.
+    const quiet = served().filter((m) => (stateOf(m)?.teams ?? []).length && !groups.some((g) => g.machine === m)).map((m) => m ?? "This computer");
+    const W = Math.max(160, this.width - 32 - 8 - 10 - 2 - NAME_W); // padding, scrollbar room, row inset, border
+    const running = groups.reduce((n, g) => n + g.members.reduce((k, x) => k + x.running, 0), 0);
+    const piled = groups.reduce((n, g) => n + g.members.filter((x) => x.pileUp).length, 0);
+    return v_flex().id("roster-root").size_full().p(16).bg(tm.canvas).text_color(tm.foreground)
+      .on_size_change((size, cx) => { if (Math.abs(size.width - this.width) > 1) { this.width = size.width; cx.notify(); } })
+      .child(titleRow("Team", chips("rw", WINDOWS.map((w) => ({ id: w.id, label: w.label })), this.window.id, (id, cx) => {
+        this.window = WINDOWS.find((w) => w.id === id) ?? this.window;
+        try { localStorage.setItem("roster.window", id); } catch {}
+        cx?.notify?.();
+      })))
+      .child(h_flex().pt(4).pb(2).gap(12).items_center().text_size(11.5).text_color(tm.dim)
+        .child(div().child(`${running} running`))
+        .when(piled > 0, (el) => el.child(h_flex().items_center().gap(5).text_color(tm.done ?? tm.foreground).child(dot(tm.done ?? tm.accent, 8))
+          .child(`${piled} member${piled === 1 ? " has" : "s have"} work waiting while a teammate is idle`)))
+        .child(div().flex_1())
+        .child(h_flex().items_center().gap(5).child(div().w(14).h(9).rounded(2).overflow_hidden().relative().child(hatch(shade(tm.blocked, "aa")))).child("waited for you"))
+        .child(h_flex().items_center().gap(5).child(div().w(14).h(9).rounded(2).overflow_hidden().relative().child(hatch(shade(tm.muted, "aa")))).child("usage limit")))
+      .child(v_flex().id("roster-scroll").flex_1().min_h(0).overflow_y_scrollbar().pr(8)
+        .when(!groups.length, (el) => el.child(div().pt(30).text_center().text_size(12).text_color(tm.dim).child("No board with tasks uses a team yet.")))
+        .when(this.width > 0, (el) => el.children(groups.map((g) => v_flex()
+          .child(section(`${g.team.name}${many ? ` · ${g.machine ?? "this computer"}` : ""}`,
+            div().text_size(10.5).text_color(tm.dim).child(`${g.boards} board${g.boards === 1 ? "" : "s"}`)))
+          .child(this.axis(from, W))
+          .child(v_flex().rounded(8).border_1().border_color(tm.border).bg(tm.surface).overflow_hidden()
+            .children(g.members.map((x, i) => {
+              // Tall enough for the lanes and for the name column's lines (name, now, waiting).
+              const h = Math.max(44, x.lanes * LANE - (LANE - BAR) + PADY * 2, 14 + (x.queue.length ? 3 : 2) * 16);
+              return h_flex().id(`rr-${g.machine ?? ""}-${g.team.id}-${x.member.id}`).w_full().items_start().pl(10)
+                .when(i > 0, (el) => el.border_t(1).border_color(tm.border))
+                .when(x.pileUp, (el) => el.bg(shade(tm.done ?? tm.accent, "14")))
+                .child(this.nameCell(g, x, h))
+                .child(this.track(g, x, W, from, h));
+            }))))))
+        .when(quiet.length > 0, (el) => el.child(div().pt(14).text_size(11).text_color(tm.dim).child(
+          `${quiet.join(" and ")}: ${quiet.length === 1 ? "its team has" : "their teams have"} no board with tasks, so ${quiet.length === 1 ? "it is" : "they are"} not shown. Each machine has its own team.`))));
+  }
+}

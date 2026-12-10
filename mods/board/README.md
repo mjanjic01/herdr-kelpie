@@ -22,6 +22,10 @@ The work runs in a board engine on each machine, not in this mod.
   the engine's state instead.
 - `board.js`, `task.js`, `team.js` (the Teams window), `files.js` (a
   task folder's files), `ui.js` and `mdeditor.js` are the screens.
+- `watch.js` (the Watch tab: every board's tasks by urgency) and `roster.js`
+  (the Team tab: a Gantt chart of each team's runs) cover every board on
+  every machine. They open as tabs from the palette ("Board watch", "Board
+  team") or the board's settings menu.
 - In the markdown editor (`mdeditor.js`), the two sides scroll together:
   scroll either one and the other shows the same part of the text.
   `mdsync.js` maps the offsets between the blocks of the text.

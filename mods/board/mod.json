@@ -27,6 +27,32 @@
    },
    "group": "Board",
    "words": "kanban tasks agents kelpie"
+  },
+  {
+   "title": "Board watch",
+   "command": "tab.new",
+   "args": {
+    "name": "Watch",
+    "mod": "board",
+    "props": {
+     "view": "watch"
+    }
+   },
+   "group": "Board",
+   "words": "kanban agents needs you blocked working tasks watch list"
+  },
+  {
+   "title": "Board team",
+   "command": "tab.new",
+   "args": {
+    "name": "Team",
+    "mod": "board",
+    "props": {
+     "view": "roster"
+    }
+   },
+   "group": "Board",
+   "words": "kanban agents roster members gantt timeline history load"
   }
  ]
 }
