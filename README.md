@@ -87,6 +87,18 @@ Read this before you install it:
 - **Board watch** and **Board team** (in Herdr's command palette, or "+ Tab: Watch list" and "+ Tab: Team roster" at the bottom of the board's menu) open a tab in the space you are in. Both cover every board on every machine. Watch lists the tasks that need you, are paused, run, wait for a member, are in Review or finished today. Team shows each team's runs over the last 8 hours, 24 hours, 3 days or 7 days; hover a bar to light up its task's other runs, click it to open the task. Under the chart, an incident log lists the times a task did not move on and why (it waited for you, the machine was busy, another member was busy, dependencies, a usage limit, a stall, a full context compacted), with the total time lost per reason.
 - **Setup and notes…** sets a command for each new worktree, for example `npm ci`. It also holds notes for every agent's brief, and your standing answers to questions that agents ask often.
 
+### Review loops
+
+The most common way a team wastes runs is a Builder and a Reviewer that send a task back and forth. The board stops a task after 6 hand-offs in a row between the same two members, but a good Reviewer brief stops the loop earlier. What helped on a busy team:
+
+- Rank the findings. Only blockers go back to the Builder: a real bug, a failing check, or a missing part of the task. Everything else goes into the review for the person. The Starter team's Reviewer does this.
+- Judge tools by the real code. A codemod, a guard test or a script is a blocker when it does something wrong on code that exists, or writes broken output without an error. A case that the Reviewer builds by hand, and that the code does not contain, is a note. A tool that refuses an input with a clear error is correct.
+- Do not block on flaky tests. A test that fails locally, but passes alone and in CI, is a note.
+- Approve merge-only rounds. When the Builder only merged the main branch, the Reviewer checks the merge and the checks, and approves.
+- End the loop after the person decides. After the person settles a question, the next review checks that the decision is in place and that the checks pass. New findings go to the person as notes, not into another round.
+
+You set these in Teams: each member's brief is yours to edit. The Starter team only applies to a new install.
+
 `mods/board/README.md` describes how it is built, and `RECIPE.md` describes how to build it from scratch.
 
 ## Agent programs

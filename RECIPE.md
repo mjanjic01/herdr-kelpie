@@ -203,7 +203,7 @@ The screens call the machine Herdr runs on "This computer" (as Herdr's own sideb
 - A run that asks the person gets `asked` and, after the answer, `answered` events in `state.json`, and the Team tab lists the wait with its length.
 - "Board team" opens a Team tab with a row per member of each team in use and a bar per run; hovering a bar lights up the same task's bars in other rows.
 - Opening the board (`herdr-app do mod.open --name board`) installs `dev.herdr.board` (`launchctl list | grep herdr.board`). The engine log shows `engine <version> protocol 2`.
-- A fresh engine has the team "Starter" (Ana Planner, Bo Builder, Cy Reviewer).
+- A fresh engine has the team "Starter" (Ana Planner, Bo Builder, Cy Reviewer). Cy ranks each finding in `REVIEW.md` as a blocker (a real bug, a failing check, a missing part of the task) or a note, and sends only blockers back to Bo. A flaky test and a new finding in code it already reviewed are notes. Bo fixes each blocker and answers it in the summary.
 - A task dropped into In progress starts Ana, and `brief.md` appears in its task folder. Ana's `handoff` result starts Bo in the same worktree, on branch `board/…`.
 - A member that writes `blocked` shows "needs you" on its card, and the question appears in the task dialog.
 - With Pick up on and capacity 1, a member takes one To do task. The next one waits until the first finishes.
