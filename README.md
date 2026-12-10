@@ -44,12 +44,18 @@ A task's full timeline: a row per member with their runs and time worked, an arr
 2. Open the board:
    - as a window: `herdr-app do mod.open --name board`, or
    - as a tab in a space: `herdr-app do tab.new --name Board --space <space id> --mod board --props '{"space":"<space id>"}'`.
-3. The first time a board opens, it installs a small engine on this Mac, and on every Mac that Herdr is connected to. The engine starts the agents. A new engine comes with a "Starter" team: a Planner, a Builder and a Reviewer. Edit them, or make your own teams in "Teams…" in the board's menu.
+3. The first time a board opens, it installs a small engine on this Mac, and on every Mac that Herdr is connected to. The engine starts the agents. A new engine comes with a "Starter" team: a Planner, a Builder and a Reviewer. Edit them, or make your own teams in "Edit teams…" in the board's menu.
 
 A Board tab has no program, so Herdr's tab bar shows no icon for it. To show the Kelpie dog (`mods/board/kelpie-head.png`), duplicate the tab bar mod (`herdr-app do mod.clone --name sheet-tabs --as my-sheet-tabs`) and use it in your own layout (`herdr-app do layout.clone --name main --as my-main`, then set the tabs block's `content.mod` to `my-sheet-tabs`). In the copy, change both lines that read `const program = lead?.program;` to:
 
 ```js
 const program = lead?.program ?? (lead?.mod === "board" ? { icon: "mods/board/kelpie-head.png", tint: false } : null);
+```
+
+A status bar can show the board in your own layout. Its left side counts the tasks on every board (needs you, working, paused, waiting, in review, done today), and a click opens the Watch list. Its right side shows each machine: a graph of the last hour of load per core, the load now, memory pressure, browser slots in use, and whether new starts are paused or a program is at its usage limit. A click on a machine opens its Machine settings. A mod cannot add itself to a layout, so add this block yourself, for example as the last child of the `work` column in a clone of `main`:
+
+```json
+{ "id": "board-status", "type": "block", "size": { "px": 26 }, "content": { "mod": "board", "props": { "view": "status" } } }
 ```
 
 You need macOS, Node, git and a coding agent's command-line program on each Mac that runs agents.
@@ -78,8 +84,8 @@ Read this before you install it:
 - **Tasks at once** (in Teams) sets how many tasks a member works on at the same time. It counts per board.
 - **Unblock in tab ↗** (on a card that needs you, and in its task dialog) opens a tab with Claude in the space of the task's own worktree (a new one if none is open), or in the task's space for a task without a worktree. It writes `UNBLOCK.md` into the task folder first: why the task needs you, the waiting question, the description, the team, every run and hand-off, and the notes to read. The session talks it through with you and acts on the board only after you agree.
 - **Pull requests** in a task's dialog lists every GitHub PR its agents linked (in the description, the hand-offs or the results), with its title and whether it is a draft, open, merged or closed. A click opens it. It needs `gh` signed in on the Mac with the app.
-- **Board watch** and **Board team** (in Herdr's command palette, or "Watch list in a tab" and "Team roster in a tab" in the board's menu) open a tab in the space you are in. Both cover every board on every machine. Watch lists the tasks that need you, are paused, run, wait for a member, are in Review or finished today. Team shows each team's runs over the last 8 hours, 24 hours, 3 days or 7 days; hover a bar to light up its task's other runs, click it to open the task. Under the chart, an incident log lists the times a task did not move on and why (it waited for you, the machine was busy, another member was busy, dependencies, a usage limit, a stall, a full context compacted), with the total time lost per reason.
-- **Board setup and notes…** sets a command for each new worktree, for example `npm ci`. It also holds notes for every agent's brief, and your standing answers to questions that agents ask often.
+- **Board watch** and **Board team** (in Herdr's command palette, or "+ Tab: Watch list" and "+ Tab: Team roster" at the bottom of the board's menu) open a tab in the space you are in. Both cover every board on every machine. Watch lists the tasks that need you, are paused, run, wait for a member, are in Review or finished today. Team shows each team's runs over the last 8 hours, 24 hours, 3 days or 7 days; hover a bar to light up its task's other runs, click it to open the task. Under the chart, an incident log lists the times a task did not move on and why (it waited for you, the machine was busy, another member was busy, dependencies, a usage limit, a stall, a full context compacted), with the total time lost per reason.
+- **Setup and notes…** sets a command for each new worktree, for example `npm ci`. It also holds notes for every agent's brief, and your standing answers to questions that agents ask often.
 
 `mods/board/README.md` describes how it is built, and `RECIPE.md` describes how to build it from scratch.
 
@@ -99,7 +105,7 @@ Browser and e2e suites can overload a machine. The board guards it in three ways
 - **Browser slots.** Agents run suites through `"$BOARD_HEAVY"` (the board's `board-heavy`), which waits for one of the machine's slots (default 1) and runs the suite at low priority. Each board's "Browsers per test run" (`$BOARD_WORKERS`, default 4) caps how many browsers one run opens; it is not how many agents work at once (that is each member's "Tasks at once").
 - **The load gate.** Under memory pressure, or a load over 1.5 × the cores, the board starts nothing new on that machine until it calms down. Running work goes on, and the header says "busy".
 
-**Machine settings…** in the board's menu shows one machine's last hour (load per core, memory pressure and swap, with the gate's limits and the times it was closed), the gate and the browser slots right now, and its settings: Autopilot, Tabs, agent priority, the run limit, browser slots, and the load, memory and swap gates. "Browsers per test run" stays per board in "Board setup and notes…".
+**Machine settings…** in the board's menu shows one machine's last hour (load per core, memory pressure and swap, with the gate's limits and the times it was closed), the gate and the browser slots right now, and its settings: Autopilot, Tabs, agent priority, the run limit, browser slots, and the load, memory and swap gates. "Browsers per test run" stays per board in "Setup and notes…".
 
 ## License
 

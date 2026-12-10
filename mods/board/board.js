@@ -273,37 +273,38 @@ export class Board extends View {
     const b = boardOfSpace(space);
     const teams = b ? teamsOf(b.machine) : [];
     const current = b?.record?.team ?? teams[0]?.id ?? null;
+    const close = (cx) => { this.menu = false; cx.notify(); };
+    const heading = (text) => div().px(10).pt(2).pb(4).text_size(10.5).font_semibold().text_color(tm.dim).child(text);
+    const line = () => div().h(1).bg(tm.border).my(4);
+    // A row that opens something; the menu closes first.
+    const link = (id, label, open) => h_flex().id(id).items_center().px(10).py(6).rounded(6).cursor_pointer().hover((st) => st.bg(tm.hover))
+      .on_click((_e, cx) => { close(cx); open(); })
+      .child(div().text_size(12).text_color(tm.muted).child(label));
+    const machine = b?.machine ?? this.space()?.machine ?? null;
     const content = v_flex().w(310).p(5).mt(4).gap(1).rounded(8).bg(tm.popover).border_1().border_color(tm.border).shadow_md()
       // This board's own switches; the machine's (Autopilot, Tabs, the run limit) are in Machine settings.
-      .child(div().px(10).pt(2).pb(4).text_size(10.5).font_semibold().text_color(tm.dim).child("THIS BOARD"))
+      .child(heading("THIS BOARD"))
       .child(row("pickup", s.pickup, "Pick up", s.pickup ? "Members with room take tasks from To do" : "To do waits for you", () => set({ pickup: !s.pickup })))
       .child(row("worktrees", s.worktrees, "Worktrees", s.worktrees ? "Each new task works on its own branch" : "Tasks share the board's folder", () => set({ worktrees: !s.worktrees })))
-      .child(div().h(1).bg(tm.border).my(4))
-      .child(div().px(10).pt(2).pb(4).text_size(10.5).font_semibold().text_color(tm.dim).child("TEAM"))
+      .child(link("env-open", "Setup and notes…", () => openOverlay({ mod: MOD, kind: "dialog", width: 720, height: 640, props: { view: "env", space: this.space()?.id ?? null } })))
+      .child(line())
+      .child(heading("TEAM"))
       .children(teams.map((t) => h_flex().id(`team-${t.id}`).items_center().gap(8).px(10).py(6).rounded(6).cursor_pointer()
         .hover((st) => st.bg(tm.hover))
-        .on_click((_e, cx) => { setBoardTeam(space, t.id).catch((e) => notify({ title: "Team", body: String(e?.message ?? e).slice(0, 200), level: "error", timeout: 8000 })); this.menu = false; cx.notify(); })
+        .on_click((_e, cx) => { setBoardTeam(space, t.id).catch((e) => notify({ title: "Team", body: String(e?.message ?? e).slice(0, 200), level: "error", timeout: 8000 })); close(cx); })
         .child(div().w(12).text_size(11).text_color(tm.accent).child(t.id === current ? "✓" : ""))
         .child(div().flex_1().text_size(12).text_color(tm.foreground).child(t.name))
         .child(div().text_size(10.5).text_color(tm.dim).child(t.members.map((m) => m.name).join(", ")))))
-      .child(h_flex().id("env-open").items_center().px(10).py(6).rounded(6).cursor_pointer().hover((st) => st.bg(tm.hover))
-        .on_click((_e, cx) => { this.menu = false; cx.notify(); openOverlay({ mod: MOD, kind: "dialog", width: 720, height: 640, props: { view: "env", space: this.space()?.id ?? null } }); })
-        .child(div().text_size(12).text_color(tm.muted).child("Board setup and notes…")))
-      .child(h_flex().id("teams-open").items_center().px(10).py(6).rounded(6).cursor_pointer().hover((st) => st.bg(tm.hover))
-        .on_click((_e, cx) => { this.menu = false; cx.notify(); this.openTeams(); })
-        .child(div().text_size(12).text_color(tm.muted).child("Teams…")))
-      .child(h_flex().id("watch-open").items_center().px(10).py(6).rounded(6).cursor_pointer().hover((st) => st.bg(tm.hover))
-        .on_click((_e, cx) => { this.menu = false; cx.notify(); openWatch(); })
-        .child(div().text_size(12).text_color(tm.muted).child("Watch list in a tab")))
-      .child(h_flex().id("team-open").items_center().px(10).py(6).rounded(6).cursor_pointer().hover((st) => st.bg(tm.hover))
-        .on_click((_e, cx) => { this.menu = false; cx.notify(); openWatch("Team"); })
-        .child(div().text_size(12).text_color(tm.muted).child("Team roster in a tab")))
-      .child(h_flex().id("boards-open").items_center().px(10).py(6).rounded(6).cursor_pointer().hover((st) => st.bg(tm.hover))
-        .on_click((_e, cx) => { this.menu = false; cx.notify(); openOverlay({ mod: MOD, kind: "dialog", width: 760, height: 620, props: { view: "boards" } }); })
-        .child(div().text_size(12).text_color(tm.muted).child("Boards…")))
-      .child(h_flex().id("machine-open").items_center().px(10).py(6).rounded(6).cursor_pointer().hover((st) => st.bg(tm.hover))
-        .on_click((_e, cx) => { this.menu = false; cx.notify(); openOverlay({ mod: MOD, kind: "dialog", width: 860, height: 700, props: { view: "machine", machine: b?.machine ?? this.space()?.machine ?? null } }); })
-        .child(div().text_size(12).text_color(tm.muted).child("Machine settings…")));
+      .child(link("teams-open", "Edit teams…", () => this.openTeams()))
+      .child(line())
+      // Not about this board: every board, or the machine they run on.
+      .child(heading("ALL BOARDS"))
+      .child(link("boards-open", "Boards…", () => openOverlay({ mod: MOD, kind: "dialog", width: 760, height: 620, props: { view: "boards" } })))
+      .child(link("machine-open", "Machine settings…", () => openOverlay({ mod: MOD, kind: "dialog", width: 860, height: 700, props: { view: "machine", machine } })))
+      // Views that open as a new tab in the shown space.
+      .child(line())
+      .child(link("watch-open", "+ Tab: Watch list", () => openWatch()))
+      .child(link("team-open", "+ Tab: Team roster", () => openWatch("Team")));
     return Popover.new("board-settings").anchor("top_right").open(Boolean(this.menu))
       .on_open_change((open, cx) => { this.menu = open; cx.notify(); })
       .trigger(trigger).content(content);

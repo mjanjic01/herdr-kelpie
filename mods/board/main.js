@@ -8,6 +8,7 @@
 //   view: "files"   a task's folder: file tree and preview
 //   view: "watch"   every board's tasks that need the person or run an agent, by urgency
 //   view: "roster"  every team a board uses: what each member runs, what waits for them
+//   view: "status"  a one-row bar of the watch counts, for a layout block
 import { View, div } from "gpui-kit";
 import { props } from "herdr";
 import { Board } from "./board.js";
@@ -20,8 +21,9 @@ import { BoardsView } from "./boards.js";
 import { FilesView } from "./files.js";
 import { WatchView } from "./watch.js";
 import { RosterView } from "./roster.js";
+import { StatusView } from "./status.js";
 
-const VIEWS = { task: TaskView, team: TeamsView, teams: TeamsView, env: EnvView, machine: MachineView, boards: BoardsView, files: FilesView, watch: WatchView, roster: RosterView };
+const VIEWS = { task: TaskView, team: TeamsView, teams: TeamsView, env: EnvView, machine: MachineView, boards: BoardsView, files: FilesView, watch: WatchView, roster: RosterView, status: StatusView };
 
 export default class Main extends View {
   init(p, cx) {
