@@ -692,6 +692,30 @@ export const programTable = () => Object.fromEntries(knownNow().filter((p) => p.
 // ---- the poller: one copy reads the engines, installs and updates them, toasts ----
 
 const LEADER = () => `${appHome()}/board/screen-leader.json`;
+// Each machine runs the bundled engine, and knows how to start each program.
+// The copy that leads (lead()) calls this; it does the work at most once a
+// minute. Any view can lead (the board, a window, the Watch or Team tab), so
+// the check lives here, not in one view: when only it lived in the board
+// view, an open Watch tab holding the lead stopped engine updates.
+let enginesAt = 0;
+let engineError = null;
+export async function keepEngines() {
+  if (Date.now() - enginesAt < 60000) return;
+  enginesAt = Date.now();
+  const table = programTable();
+  for (const machine of served()) {
+    try {
+      const did = await ensureEngine(machine);
+      if (did === "installed" || did === "updated") notify({ title: `Board engine ${did}`, body: machine ?? "this computer", level: "info", timeout: 5000 });
+      const st = stateOf(machine);
+      if (st && Object.keys(table).length && JSON.stringify(st.settings?.programs ?? {}) !== JSON.stringify(table)) await request(machine, { op: "set-settings", settings: { programs: table } });
+    } catch (e) {
+      const msg = String(e?.message ?? e);
+      if (engineError !== msg) { engineError = msg; notify({ title: "Board engine", body: msg.slice(0, 200), level: "error", timeout: 10000 }); }
+    }
+  }
+}
+
 export async function lead(me) {
   let cur = null;
   try { cur = JSON.parse(await fs.readFile(LEADER(), "utf8")); } catch {}

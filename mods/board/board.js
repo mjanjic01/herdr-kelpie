@@ -3,7 +3,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Popover } from "gpui-base";
 import { theme, props, openOverlay, closeOverlay, run, focused, notify, panes } from "herdr";
-import { depsOpen, depsLine, DEP_DONE, unblockInTab, COLUMNS, MOD, tasks, tasksOf, team, member, column, activeRun, liveStatus, runLimit, updateTask, launch, boardSettings, setBoardSettings, setBoardTeam, boardOfSpace, teamsOf, stateOf, outdated, lead, poll, ensureEngine, served, request, programTable, uid, programs, knownNow, ago, spaces, busyOn, openFile } from "./state.js";
+import { depsOpen, depsLine, DEP_DONE, unblockInTab, COLUMNS, MOD, tasks, tasksOf, team, member, column, activeRun, liveStatus, runLimit, updateTask, launch, boardSettings, setBoardSettings, setBoardTeam, boardOfSpace, teamsOf, stateOf, outdated, lead, poll, keepEngines, served, request, programTable, uid, programs, knownNow, ago, spaces, busyOn, openFile } from "./state.js";
 import { button, tiny, memberChip, programIcon, statusGlyph, STATUS_WORDS, colorOf, dot, SPINNER } from "./ui.js";
 import { noteOf, plain, clip } from "./note.js";
 import { limitLine } from "./limit.js";
@@ -69,7 +69,7 @@ export class Board extends View {
     this.ticking = true;
     try {
       if (await lead(this.me)) {
-        if (!this.checked || Date.now() - this.checked > 60000) { this.checked = Date.now(); await this.engines(); }
+        await keepEngines();
         await poll();
       }
       await this.keepBoard();
@@ -86,21 +86,6 @@ export class Board extends View {
     if (this.kept === key) return;
     this.kept = key;
     await request(b.machine, { op: "board-set", folder: b.folder });
-  }
-
-  // Each machine runs the bundled engine, and knows how to start each program.
-  async engines() {
-    const table = programTable();
-    for (const machine of served()) {
-      try {
-        const did = await ensureEngine(machine);
-        if (did === "installed" || did === "updated") notify({ title: `Board engine ${did}`, body: machine ?? "this computer", level: "info", timeout: 5000 });
-        const st = stateOf(machine);
-        if (st && Object.keys(table).length && JSON.stringify(st.settings?.programs ?? {}) !== JSON.stringify(table)) await request(machine, { op: "set-settings", settings: { programs: table } });
-      } catch (e) {
-        if (this.engineError !== String(e?.message ?? e)) { this.engineError = String(e?.message ?? e); notify({ title: "Board engine", body: this.engineError.slice(0, 200), level: "error", timeout: 10000 }); }
-      }
-    }
   }
 
   // What render's team() and member() mean here: this board's team.
