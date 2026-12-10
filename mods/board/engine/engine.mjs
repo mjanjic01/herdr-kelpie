@@ -691,7 +691,7 @@ export const COLUMNS = [
 // suites at once on this machine (board-heavy). gate*: the load gate's limits.
 // gateSwap is off (0) by default: macOS grows swap on demand and keeps it, so a
 // high used share is normal; memory pressure is the kernel's own verdict.
-const DEFAULT_SETTINGS = { autopilot: true, maxRuns: 20, openTabs: false, programs: {}, niceness: 10, heavySlots: 1, gatePressure: 2, gateSwap: 0, gateLoad: 1.5, cleanupDone: 30, limitSwitch: 30 };
+const DEFAULT_SETTINGS = { autopilot: true, maxRuns: 20, openTabs: false, programs: {}, niceness: 10, heavySlots: 1, gatePressure: 2, gateSwap: 0, gateLoad: 1.5, cleanupDone: 30, closeHandoff: 15, limitSwitch: 30 };
 
 // The run limit counts finished runs only: a run that ended with a hand-off or
 // a result. A stopped, failed or restarted run is not a loop. A start by hand
@@ -2075,23 +2075,26 @@ function strandedHandoffs() {
   }
 }
 
-// Sessions of finished runs that sit idle: closed after IDLE_CLOSE_MS. Never a
-// run in a pane the person kept, never one that works or waits for the person.
+// Sessions of finished runs that sit idle. Never a run in a pane the person
+// kept, never one that works or waits for the person.
 const IDLE_CLOSE_MS = 15 * 60000;
 // An idle session closes, in any column, when its run handed off (the next
 // member has the task and the notes are in the task folder) or ended without a
-// result (stopped, reassigned). A run that finished the task ("done") keeps
-// its session to ask until the task has sat in Review or Done for
-// `doneMinutes` (machine setting cleanupDone, default 30; 0 = never), or the
-// same member finished a later run.
-export function closable(t, r, k, now = Date.now(), doneMinutes = 30) {
+// result (stopped, reassigned), once idle for `handoffMinutes` (machine
+// setting closeHandoff, default 15; 0 = never). A run that finished the task
+// ("done") keeps its session to ask until it was idle for IDLE_CLOSE_MS and
+// the task has sat in Review or Done for `doneMinutes` (machine setting
+// cleanupDone, default 30; 0 = never), or the same member finished a later run.
+export function closable(t, r, k, now = Date.now(), doneMinutes = 30, handoffMinutes = 15) {
   if (!(r?.result || r?.ended) || r.closed || !k || k.state !== "live") return false;
   if (k.labels?.["herdr.tab"]) return false;
   if (k.status !== "idle" && k.status !== "done") return false;
-  if (!(r.idleAt != null && now - r.idleAt > IDLE_CLOSE_MS)) return false;
-  if (!r.result) return true;
-  // A hand-off: the next member has the task, and the notes are in the task folder.
-  if (r.result.action === "handoff") return true;
+  if (r.idleAt == null) return false;
+  const idle = now - r.idleAt;
+  // A hand-off (the next member has the task, the notes are in the task
+  // folder), or a run that ended without a result.
+  if (!r.result || r.result.action === "handoff") return handoffMinutes > 0 && idle > handoffMinutes * 60000;
+  if (!(idle > IDLE_CLOSE_MS)) return false;
   const runs = t.runs ?? [];
   const later = runs.slice(runs.findIndex((x) => x.id === r.id) + 1).some((x) => x.member === r.member && x.result);
   if (later) return true;
@@ -2109,7 +2112,7 @@ function closeIdle() {
       const idle = k && k.state === "live" && (k.status === "idle" || k.status === "done");
       const idleAt = idle ? (r.idleAt ?? now) : null;
       if ((r.idleAt ?? null) !== idleAt) updateTask(t.id, (cur) => ({ ...cur, runs: cur.runs.map((x) => (x.id === r.id ? { ...x, idleAt } : x)) }));
-      if (!closable(t, { ...r, idleAt }, k, now, Number(settings.cleanupDone ?? 30))) continue;
+      if (!closable(t, { ...r, idleAt }, k, now, Number(settings.cleanupDone ?? 30), Number(settings.closeHandoff ?? 15))) continue;
       killRun(r);
       const name = member(r.member, t)?.name ?? "An agent";
       updateTask(t.id, (cur) => ({ ...cur, runs: cur.runs.map((x) => (x.id === r.id ? { ...x, closed: now } : x)), history: hist(cur, `Closed ${name}'s idle session (finished ${Math.round((now - (r.ended ?? now)) / 60000)} min earlier)`, r.member) }));

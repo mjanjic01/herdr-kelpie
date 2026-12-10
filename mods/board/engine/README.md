@@ -160,7 +160,7 @@ its member's "Tasks at once". The member takes other work meanwhile.
 
 Every member can hand a task back to the team's Planner for a decision. The
 Planner does not have to be in the member's own hand-off list. After a
-hand-off, the engine closes the member's session once it is idle for 15 minutes.
+hand-off, the engine closes the member's session once it is idle for the machine setting `closeHandoff` ("Close handed-off sessions", default 15 minutes; 0 = never). A stopped run's session closes the same way.
 
 A `stop` (`{"op": "stop", "id": "…", "how": "a reason"}`) ends the run and
 its session. The task then waits for a Start or a move: the engine does not

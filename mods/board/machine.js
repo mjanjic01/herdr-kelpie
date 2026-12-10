@@ -17,6 +17,7 @@ const PRESSURE = [{ id: "0", label: "Off" }, { id: "2", label: "Warning" }, { id
 const RUNS = [2, 99];
 // Time presets, in minutes. A saved value that is not one of them shows as one more choice.
 const CLEANUP = [0, 15, 30, 60, 240, 1440];
+const HANDOFF = [0, 3, 5, 15, 30, 60];
 const SWITCH = [0, 15, 30, 60, 120, 300];
 const minutes = (m, zero) => (m === 0 ? zero : m % 1440 === 0 ? `${m / 1440} d` : m % 60 === 0 ? `${m / 60} h` : `${m} min`);
 
@@ -84,6 +85,7 @@ export class MachineView extends View {
       swap: Math.round(Number(s.gateSwap ?? 0) * 100),
       runs: Number(s.maxRuns ?? 20),
       cleanup: Number(s.cleanupDone ?? 30),
+      handoff: Number(s.closeHandoff ?? 15),
       switch: Number(s.limitSwitch ?? 30),
       autopilot: s.autopilot !== false,
       tabs: s.openTabs === true,
@@ -141,7 +143,7 @@ export class MachineView extends View {
     const v = this.vals;
     const settings = {
       niceness: v.niceness, heavySlots: v.slots, gateLoad: v.load, gatePressure: v.pressure,
-      gateSwap: v.swap / 100, maxRuns: v.runs, cleanupDone: v.cleanup, limitSwitch: v.switch,
+      gateSwap: v.swap / 100, maxRuns: v.runs, cleanupDone: v.cleanup, closeHandoff: v.handoff, limitSwitch: v.switch,
       autopilot: v.autopilot, openTabs: v.tabs,
     };
     this.busy = true; this.error = "";
@@ -318,7 +320,9 @@ export class MachineView extends View {
             { readout: nice, below: this.slider("niceness", "Normal", "Lowest") }),
           this.setting("runs", "Runs per task", this.runsBad() ? `Use a whole number from ${RUNS[0]} to ${RUNS[1]}.` : "After this many finished runs, a task waits for you.",
             { inline: this.stepper("runs", RUNS) }),
-          this.setting("cleanup", "Close idle sessions", "After a task sits in Review or Done this long.",
+          this.setting("handoff", "Close handed-off sessions", "An agent that handed the task on, or was stopped, closes after sitting idle this long. Each one holds a few hundred MB.",
+            { below: this.choices("handoff", HANDOFF.map((m) => ({ id: m, label: minutes(m, "Never") }))) }),
+          this.setting("cleanup", "Close finished sessions", "An agent that finished the task stays open for questions until the task sits in Review or Done this long.",
             { below: this.choices("cleanup", CLEANUP.map((m) => ({ id: m, label: minutes(m, "Never") }))) }),
           this.setting("switch", "Switch at a usage limit", "Move to the fallback program when the reset is further away than this. Codex runs always move.",
             { below: this.choices("switch", SWITCH.map((m) => ({ id: m, label: minutes(m, "Always") }))) }),

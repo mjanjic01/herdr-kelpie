@@ -153,6 +153,24 @@ test("idle sessions close after the task sat in Review or Done for a while", () 
   assert.equal(closable(done, r, { ...k, labels: { "herdr.tab": "tb1" } }, now), false);
 });
 
+test("handed-off and stopped sessions close after the closeHandoff idle time", () => {
+  const now = 10_000_000;
+  const k = { state: "live", status: "idle", labels: {} };
+  const off = { id: "r1", result: { action: "handoff" }, idleAt: now - 4 * 60000 };
+  const stopped = { id: "r2", ended: now - 5 * 60000, idleAt: now - 4 * 60000 };
+  const doing = { column: "doing", runs: [off, stopped] };
+  assert.equal(closable(doing, off, k, now), false);
+  assert.equal(closable(doing, off, k, now, 30, 3), true);
+  assert.equal(closable(doing, stopped, k, now, 30, 3), true);
+  assert.equal(closable(doing, { ...off, idleAt: now - 2 * 60000 }, k, now, 30, 3), false);
+  assert.equal(closable(doing, { ...off, idleAt: now - 16 * 60000 }, k, now, 30, 0), false);
+  assert.equal(closable(doing, { ...off, idleAt: now - 16 * 60000 }, k, now), true);
+  assert.equal(closable(doing, off, { ...k, labels: { "herdr.tab": "tb1" } }, now, 30, 3), false);
+  // A finished run keeps its own rule.
+  const done = { id: "r3", result: { action: "done" }, idleAt: now - 4 * 60000 };
+  assert.equal(closable({ column: "done", doneAt: now - 31 * 60000, runs: [done] }, done, k, now, 30, 3), false);
+});
+
 test("a running Claude Bash command below the agent counts as busy", () => {
   const rows = psRows([
     "  100     1 /bin/zsh -lic x",
