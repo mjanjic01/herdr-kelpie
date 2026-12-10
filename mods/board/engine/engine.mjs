@@ -2804,6 +2804,229 @@ async function dryRun(file) {
   return { autopilot: settings.autopilot, boards: boards.map((b) => ({ folder: b.folder, team: teamById(b.team)?.name, settings: b.settings })), tasks: out };
 }
 
+// ---- observability: what happened to each run and task, and when ----
+//
+// observe() runs at the end of every pass. It compares each task and its runs
+// with what it saw on the last pass and records the changes with the time:
+//   run.events  [{ at, kind, ... }]: asked/answered (a "blocked" result and its
+//               answer), prompt/prompt-cleared (the terminal waits for the
+//               person: a question or a permission), stall/stall-cleared,
+//               limit/limit-cleared ({ program, until }), slot/slot-cleared (a
+//               browser slot). A run's end closes whatever was open.
+//   run.end     { at, reason, note? }: reason is result, stopped, reassigned,
+//               moved, gone, limit-switch, restart, answered or other; note keeps the old
+//               free text of `exit` when it says more. answered: ended by hand
+//               after the person answered it in a note.
+//   task.waits  [{ from, to, why, text }]: In progress with no run, and why:
+//               gate-memory, gate-load, limit, member, deps, folder, slot or queue.
+// contexts() reads each run's transcript (only numbers, never its text):
+//   run.context { peak, last, window, compactions: [{ at, preTokens, ms, trigger }] }
+//   run.tokens  { in, cachedIn, out }
+// All of it is small numbers and short words: state.json is copied on every poll.
+const RUN_EVENTS_MAX = 60;
+const TASK_WAITS_MAX = 100;
+
+// Why a run ended, from its result and the old free-text exit.
+export function endReason(r) {
+  if (r.result) return { reason: "result" };
+  const x = String(r.exit ?? "");
+  if (x === "gone") return { reason: "gone" };
+  if (x === "limit-switch") return { reason: "limit-switch" };
+  if (x === "stopped" || x === "") return { reason: x ? "stopped" : "other" };
+  if (x === "reassigned") return { reason: "reassigned" };
+  if (/^moved to /.test(x)) return { reason: "moved", note: x };
+  if (/restart|retry/i.test(x)) return { reason: "restart", note: x };
+  if (/answered/i.test(x)) return { reason: "answered", note: x.slice(0, 120) };
+  return { reason: "other", note: x.slice(0, 120) };
+}
+
+// Why a task waits, from the line that says so (its card's wait, or history).
+export function waitWhy(text) {
+  const s = String(text ?? "");
+  if (/ is busy \(memory/.test(s)) return "gate-memory";
+  if (/ is busy \(/.test(s)) return "gate-load";
+  if (/usage limit/.test(s)) return "limit";
+  if (/^Waits for \S+, who works on /.test(s)) return "member";
+  if (/same folder/.test(s)) return "folder";
+  if (/^Waits for ("|\d+ tasks:)/.test(s)) return "deps";
+  if (/browser slot/.test(s)) return "slot";
+  return "queue";
+}
+
+// The run's flags now, against what the last pass saw: the events to add and
+// the flags to keep. flags: { asked, prompt, stall, limit, slot } (limit: { program, until } or null).
+export function runStep(seen, flags, at) {
+  const was = seen ?? {};
+  const events = [];
+  const pairs = [["asked", "answered"], ["prompt", "prompt-cleared"], ["stall", "stall-cleared"], ["slot", "slot-cleared"]];
+  for (const [on, off] of pairs) {
+    if (Boolean(flags[on]) && !was[on]) events.push({ at, kind: on });
+    else if (!flags[on] && was[on]) events.push({ at, kind: off });
+  }
+  if (flags.limit && !was.limit) events.push({ at, kind: "limit", program: flags.limit.program ?? null, until: flags.limit.until ?? null });
+  else if (!flags.limit && was.limit) events.push({ at, kind: "limit-cleared" });
+  const next = { asked: Boolean(flags.asked), prompt: Boolean(flags.prompt), stall: Boolean(flags.stall), slot: Boolean(flags.slot), limit: Boolean(flags.limit) };
+  return { events, seen: next };
+}
+
+// A task's waits after this pass: the open one closes when the task stops
+// waiting or waits for something else; a new wait opens.
+export function waitStep(waits, waiting, why, text, at) {
+  const list = waits ?? [];
+  const open = list.length && list.at(-1).to == null ? list.at(-1) : null;
+  if (!waiting) return open ? [...list.slice(0, -1), { ...open, to: at }] : null;
+  if (open && open.why === why) return null;
+  const closed = open ? [...list.slice(0, -1), { ...open, to: at }] : list;
+  return [...closed, { from: at, to: null, why, text: String(text ?? "").slice(0, 160) }].slice(-TASK_WAITS_MAX);
+}
+
+function observe() {
+  const now = Date.now();
+  for (const t0 of tasks) {
+    let t = t0;
+    let changed = false;
+    const live = activeRun(t);
+    const runs = (t.runs ?? []).map((r) => {
+      let x = r;
+      if (r === live) {
+        const st = isLive(r) ? runStatus(r) : null;
+        const flags = {
+          asked: Boolean(r.blocked && !r.blockAnswered),
+          prompt: st === "blocked" && !r.limit,
+          stall: Boolean(r.stall),
+          slot: Boolean(t.slotWait),
+          limit: r.limit ? { program: r.limit.program ?? runProgram(r, member(r.member, t)) ?? null, until: r.limit.until ?? null } : null,
+        };
+        const step = runStep(r.seen, flags, now);
+        if (step.events.length || JSON.stringify(step.seen) !== JSON.stringify(r.seen ?? null)) {
+          x = { ...x, seen: step.seen, ...(step.events.length ? { events: [...(x.events ?? []), ...step.events].slice(-RUN_EVENTS_MAX) } : {}) };
+        }
+      } else if ((r.ended || r.result) && !r.end) {
+        // Ended (this pass, or before this version: the old runs get theirs once).
+        x = { ...x, end: { at: r.ended ?? now, ...endReason(r) }, seen: undefined };
+      } else if (r.end?.reason === "other" && endReason(r).reason !== "other") {
+        // A reason a newer engine knows (an "other" recorded before it learned it).
+        x = { ...x, end: { at: r.end.at, ...endReason(r) } };
+      }
+      if (x !== r) changed = true;
+      return x;
+    });
+    if (changed) t = { ...t, runs };
+    // Waiting In progress with no run: why, from the card's wait or the last history line since the last run.
+    const waiting = t.column === "doing" && !live && Boolean(t.queued || t.wait);
+    let text = t.wait ?? null;
+    if (waiting && !text) {
+      const since = Math.max(0, ...(t.runs ?? []).map((r) => r.ended ?? r.started ?? 0));
+      text = [...(t.history ?? [])].reverse().find((h) => h.at >= since - 2000 && /^Waits/.test(String(h.text)))?.text ?? null;
+    }
+    const waits = waitStep(t.waits, waiting, waitWhy(text), text, now);
+    if (waits) { t = { ...t, waits }; changed = true; }
+    if (changed) { tasks = tasks.map((x) => (x.id === t.id ? t : x)); dirty = true; }
+  }
+}
+
+// ---- context and tokens, from the transcripts ----
+
+// Adds the numbers in a piece of a transcript (whole lines) to `acc`:
+// { peak, last, window, compactions, tokens: { in, cachedIn, out }, lastId }.
+// Claude: each API message's usage (lines of one message repeat it: counted
+// once by message id), and "compact_boundary" lines. Codex: token_count events
+// (the context is last_token_usage.input_tokens of model_context_window; the
+// totals are cumulative) and compaction lines.
+export function scanTranscript(text, program, acc0) {
+  const acc = acc0 ? { ...acc0, compactions: [...(acc0.compactions ?? [])], tokens: { ...acc0.tokens } } : { peak: 0, last: 0, window: null, compactions: [], tokens: { in: 0, cachedIn: 0, out: 0 }, lastId: null };
+  const time = (o) => { const ms = Date.parse(o?.timestamp ?? ""); return Number.isFinite(ms) ? ms : null; };
+  for (const line of String(text).split("\n")) {
+    if (!line.trim() || (!line.includes("usage") && !line.includes("compact") && !line.includes("token_count"))) continue;
+    let o; try { o = JSON.parse(line); } catch { continue; }
+    if (program === "claude") {
+      if (o.type === "system" && o.subtype === "compact_boundary") {
+        const c = o.compactMetadata ?? {};
+        acc.compactions.push({ at: time(o), preTokens: Number(c.preTokens) || null, ms: Number(c.durationMs) || null, trigger: c.trigger ?? null });
+        continue;
+      }
+      const m = o.type === "assistant" ? o.message : null;
+      const u = m?.usage;
+      if (!u || (m.id && m.id === acc.lastId)) continue;
+      acc.lastId = m.id ?? null;
+      const ctx = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
+      acc.last = ctx;
+      acc.peak = Math.max(acc.peak, ctx);
+      acc.tokens.in += (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
+      acc.tokens.cachedIn += u.cache_read_input_tokens ?? 0;
+      acc.tokens.out += u.output_tokens ?? 0;
+    } else if (program === "codex") {
+      const p = o.payload ?? {};
+      if (o.type === "compacted" || p.type === "compacted" || p.type === "compaction" || p.type === "context_compacted") {
+        acc.compactions.push({ at: time(o), preTokens: acc.last || null, ms: null, trigger: "auto" });
+        continue;
+      }
+      if (p.type !== "token_count" || !p.info) continue;
+      const last = p.info.last_token_usage ?? {};
+      const total = p.info.total_token_usage ?? {};
+      acc.last = last.input_tokens ?? acc.last;
+      acc.peak = Math.max(acc.peak, acc.last);
+      if (p.info.model_context_window) acc.window = p.info.model_context_window;
+      acc.tokens = { in: Math.max(0, (total.input_tokens ?? 0) - (total.cached_input_tokens ?? 0)), cachedIn: total.cached_input_tokens ?? 0, out: total.output_tokens ?? 0 };
+    }
+  }
+  acc.compactions = acc.compactions.slice(-20);
+  return acc;
+}
+
+// Reads what each live run's transcript added since the last read (at most
+// 4 MB a time), once a minute, and once more when the run has ended.
+const CONTEXT_EVERY_MS = 60000;
+const CONTEXT_CHUNK = 4 * 1048576;
+const scans = new Map(); // run id -> { file, offset, acc, at }
+function contexts() {
+  const now = Date.now();
+  for (const t of tasks) {
+    const cwd = workFolder(t);
+    if (!cwd) continue;
+    for (const r of t.runs ?? []) {
+      const ended = Boolean(r.ended || r.result);
+      if (ended && (r.ctxDone || now - (r.ended ?? now) > 600000)) continue; // old runs: not read again
+      const s = scans.get(r.id) ?? { file: null, offset: 0, acc: r.context ? { ...r.context, tokens: r.tokens ?? { in: 0, cachedIn: 0, out: 0 }, lastId: null } : null, at: 0, offsetKnown: !r.context };
+      if (!ended && now - s.at < CONTEXT_EVERY_MS) continue;
+      s.at = now;
+      const program = r.program ?? runProgram(r, member(r.member, t));
+      try {
+        s.file = s.file ?? findTranscript(program, cwd, r.started);
+        if (!s.file) { scans.set(r.id, s); if (ended) updateRun(t.id, r.id, { ctxDone: true }); continue; }
+        // A restart lost the offset: read the whole file again.
+        if (!s.offsetKnown) { s.offset = 0; s.acc = null; s.offsetKnown = true; }
+        const size = fs.statSync(s.file).size;
+        if (size > s.offset) {
+          const len = Math.min(size - s.offset, CONTEXT_CHUNK);
+          const fd = fs.openSync(s.file, "r");
+          const buf = Buffer.alloc(len);
+          fs.readSync(fd, buf, 0, len, s.offset);
+          fs.closeSync(fd);
+          const text = buf.toString("utf8");
+          const cut = text.lastIndexOf("\n") + 1; // whole lines only
+          s.acc = scanTranscript(text.slice(0, cut), program, s.acc);
+          s.offset += Buffer.byteLength(text.slice(0, cut));
+        }
+        scans.set(r.id, s);
+        const more = size > s.offset;
+        if (s.acc) {
+          const { tokens, lastId, ...context } = s.acc;
+          updateRun(t.id, r.id, { context, tokens, ...(ended && !more ? { ctxDone: true } : {}) });
+        } else if (ended && !more) updateRun(t.id, r.id, { ctxDone: true });
+        if (ended && !more) scans.delete(r.id);
+      } catch (e) { log("context:", r.id, e?.message ?? e); scans.set(r.id, s); }
+    }
+  }
+}
+function updateRun(taskId, runId, patch) {
+  const t = task(taskId);
+  const r = t?.runs?.find((x) => x.id === runId);
+  if (!r || Object.entries(patch).every(([k, v]) => JSON.stringify(r[k] ?? null) === JSON.stringify(v ?? null))) return;
+  tasks = tasks.map((x) => (x.id !== taskId ? x : { ...x, runs: x.runs.map((y) => (y.id === runId ? { ...y, ...patch } : y)) }));
+  dirty = true;
+}
+
 // ---- the loop ----
 
 let busy = false;
@@ -2838,6 +3061,8 @@ async function pass() {
       await pickUp();
       pullRequests().then(() => { if (dirty) save(); }).catch((e) => log("prs:", e?.message ?? String(e)));
       closeIdle();
+      observe();
+      try { contexts(); } catch (e) { log("contexts:", e?.message ?? String(e)); }
       save();
     } while (again);
   } catch (e) {

@@ -10,7 +10,8 @@ import { v_flex, h_flex } from "gpui-base";
 import { theme, openOverlay } from "herdr";
 import { MOD, PALETTE, served, stateOf, tasks, activeRun, runStatus, member, ctxOfTask, boardById, capacityOf } from "./state.js";
 import { statusGlyph, section, titleRow, dot, colorOf, chips } from "./ui.js";
-import { waitsOf, limitsOf, span } from "./timeline.js";
+import { span } from "./timeline.js";
+import { incidentsOf, totals, KINDS, INSTANT, youSpans, limitSpans } from "./incidents.js";
 import { namePanes } from "./watch.js";
 
 const WINDOWS = [
@@ -25,6 +26,7 @@ const LANE = 20;     // a lane's height (bar and gap)
 const PADY = 6;      // above and below a member's lanes
 // A task's color: the same on every redraw, spread over the palette.
 const colorKey = (key) => { let h = 0; for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) >>> 0; return PALETTE[h % PALETTE.length]; };
+const INC_SHOWN = 12; // incidents listed before "Show all"
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 const since = (ms) => (ms ? span(Math.max(0, Date.now() - ms)) : "");
@@ -83,7 +85,7 @@ export function rosterOf(machines, stateOfM, allTasks, memberOf, from, now = Dat
         return { member: m, bars, lanes: Math.max(1, ends.length), running, queue, last, limit: gate?.until > now ? gate.until : null };
       });
       for (const x of members) x.pileUp = x.queue.length > 0 && members.some((y) => y !== x && !y.running);
-      out.push({ machine, team, boards: boards.length, members });
+      out.push({ machine, team, boards: boards.length, members, tasks: mine });
     }
   }
   return out;
@@ -96,6 +98,9 @@ export class RosterView extends View {
     this.window = WINDOWS.find((w) => w.id === saved) ?? WINDOWS[1];
     this.width = 0;      // the root's width, from on_size_change
     this.hover = null;   // "<machine>|<task id>" under the pointer: its bars light up
+    this.hoverInc = null; // the incident under the pointer: its span is marked on the chart
+    this.kind = null;    // the incident kind the log is filtered to, or null for all
+    this.allInc = false; // the log shows every incident, not the first INC_SHOWN
     // The engines' changes redraw the chart; this moves "now" between them.
     cx.timer.every(30000, (cx) => cx.notify());
     cx.timer.every(2000, () => namePanes("Team", "All boards · Team"));
@@ -150,8 +155,10 @@ export class RosterView extends View {
       const blocked = b.going && (Boolean(t.attention) || runStatus(b.run) === "blocked");
       const at = (v) => Math.min(w, Math.max(0, px(v) - x0));
       const spans = (list) => list.map(([a, z]) => ({ l: at(Math.max(a, from)), r: at(z ?? b.end) })).filter((s) => s.r - s.l > 1);
-      const waits = spans(waitsOf(b.run, t.history));
-      const limits = spans(limitsOf(b.run));
+      const waits = spans(youSpans(b.run, t.history));
+      const limits = spans(limitSpans(b.run));
+      // Where the agent's context was compacted: a tick on the bar.
+      const packs = (b.run.context?.compactions ?? []).filter((c) => c.at && c.at >= b.start && c.at <= b.end).map((c) => at(c.at));
       const label = w > 70 ? t.title || "Untitled" : "";
       const res = b.run.result;
       const to = res?.to ? member(res.to, ctxOfTask(t))?.name ?? res.to : null;
@@ -162,6 +169,8 @@ export class RosterView extends View {
         span((b.run.ended ?? Date.now()) - b.run.started),
         res?.action ? (to ? `${res.action} to ${to}` : res.action) : null,
         waits.length ? "waited for you" : null,
+        packs.length ? `context compacted ${packs.length}×` : null,
+        b.run.context?.peak ? `context peak ${Math.round(b.run.context.peak / 1000)}k${b.run.context.window ? ` of ${Math.round(b.run.context.window / 1000)}k` : ""}` : null,
         limits.length ? "at a usage limit" : null,
       ].filter(Boolean).join(" · ");
       return div().id(`rb-${key}-${b.run.id}`).absolute().left(x0).top(PADY + b.lane * LANE).w(w).h(BAR).rounded(4).overflow_hidden().cursor_pointer()
@@ -176,13 +185,74 @@ export class RosterView extends View {
         .child(div().absolute().top(0).left(0).size_full().bg(shade(color, lit ? "cc" : "88")))
         .children(waits.map((s, i) => div().id(`rbw-${key}-${b.run.id}-${i}`).absolute().top(0).left(s.l).w(s.r - s.l).h_full().child(hatch(shade(tm.blocked, "77")))))
         .children(limits.map((s, i) => div().id(`rbl-${key}-${b.run.id}-${i}`).absolute().top(0).left(s.l).w(s.r - s.l).h_full().child(hatch(shade(tm.muted, "66")))))
+        .children(packs.map((x, i) => div().id(`rbc-${key}-${b.run.id}-${i}`).absolute().top(0).left(Math.max(0, x - 1)).w(2).h_full().bg(colorOf(tm, KINDS.compact.color))))
         .when(b.going, (el) => el.child(div().absolute().right(0).top(0).w(3).h_full().bg(color).loop("opacity", { from: 0.2, to: 1, period: 1400 })))
         .when(Boolean(label), (el) => el.child(div().absolute().left(5).right(5).top(0).h_full().flex().items_center()
           .child(div().min_w(0).truncate().text_size(10).text_color(tm.foreground).child(label))));
     });
     // A line between the names and the chart: a bar at the window's start is not read as part of the name.
+    // The incident under the pointer, as a band over its time on this member's row.
+    const inc = this.hoverInc && this.hoverInc.member === x.member.id && this.hoverInc.machine === (group.machine ?? null) ? this.hoverInc : null;
+    const band = inc ? [div().id(`rbi-${x.member.id}`).absolute().top(0).h(h).left(Math.max(0, px(inc.start))).w(Math.max(2, Math.min(W, px(inc.end)) - Math.max(0, px(inc.start))))
+      .bg(shade(colorOf(tm, KINDS[inc.kind].color), "33")).border_l(1).border_r(1).border_color(colorOf(tm, KINDS[inc.kind].color))] : [];
     return div().id(`rt-${group.machine ?? ""}-${group.team.id}-${x.member.id}`).relative().w(W).h(h).flex_none().border_l(1).border_color(tm.border)
-      .children(grid).children(bars);
+      .children(grid).children(band).children(bars);
+  }
+
+  // Under the chart: where the team's time went. Totals per kind (a click
+  // filters the list), then each incident, newest first.
+  incidents(group, from, now) {
+    const tm = theme();
+    const memberOf = (id) => group.team.members.find((m) => m.id === id) ?? null;
+    const all = group.tasks.flatMap((t) => incidentsOf(t, from, now)).sort((a, b) => b.start - a.start);
+    const sums = totals(all);
+    const lost = all.reduce((n, x) => n + x.ms, 0);
+    const list = this.kind ? all.filter((x) => x.kind === this.kind) : all;
+    const shown = this.allInc ? list : list.slice(0, INC_SHOWN);
+    const kc = (kind) => colorOf(tm, KINDS[kind].color);
+    const id = `${group.machine ?? ""}-${group.team.id}`;
+    const chip = (key, label, on, color, pick) => h_flex().id(`ik-${id}-${key}`).h(24).px(8).gap(6).items_center().rounded(6).cursor_pointer().text_size(11)
+      .border_1().border_color(on ? tm.accent : tm.input).bg(on ? tm.selected : tm.raised).hover((st) => st.bg(tm.hover))
+      .on_click((_e, cx) => { pick(); this.allInc = false; cx.notify(); })
+      .when(Boolean(color), (el) => el.child(dot(color, 7)))
+      .child(label);
+    return v_flex().gap(6).pt(14)
+      .child(h_flex().items_center().gap(8)
+        .child(div().text_size(11).font_semibold().text_color(tm.dim).child("INCIDENTS"))
+        .child(div().text_size(11).text_color(tm.dim).child(all.length
+          ? `${all.length} in this window · ${span(lost)} of waiting in all`
+          : "None in this window: nothing waited 5 min or more.")))
+      .when(all.length > 0, (el) => el.child(h_flex().flex_wrap().gap(6)
+        .child(chip("all", `All ${all.length}`, !this.kind, null, () => { this.kind = null; }))
+        .children(sums.map((x) => chip(x.kind, `${KINDS[x.kind].label} · ${INSTANT.has(x.kind) ? `${x.count}×` : `${span(x.ms)} (${x.count})`}`,
+          this.kind === x.kind, kc(x.kind), () => { this.kind = this.kind === x.kind ? null : x.kind; })))))
+      .when(shown.length > 0, (el) => el.child(v_flex().rounded(8).border_1().border_color(tm.border).bg(tm.surface).overflow_hidden()
+        .children(shown.map((x, i) => {
+          const m = memberOf(x.member);
+          const key = `${group.machine ?? ""}|${x.task.id}`;
+          const me = { i: `${id}-${x.task.id}-${x.kind}-${x.start}`, machine: group.machine ?? null, member: x.member, start: x.start, end: x.end, kind: x.kind };
+          return h_flex().id(`inc-${id}-${i}`).w_full().items_center().gap(10).px(10).py(6).cursor_pointer()
+            .when(i > 0, (r) => r.border_t(1).border_color(tm.border))
+            .when(this.hoverInc?.i === me.i, (r) => r.bg(tm.hover))
+            .on_hover((over, cx) => {
+              if (over) { this.hoverInc = me; this.hover = key; }
+              else if (this.hoverInc?.i === me.i) { this.hoverInc = null; this.hover = null; }
+              cx.notify();
+            })
+            .on_click(() => this.openTask(x.task.id))
+            .child(div().w(72).flex_none().text_size(10.5).text_color(tm.dim).child(stamp(x.start)))
+            .child(h_flex().w(150).flex_none().items_center().gap(6).child(dot(kc(x.kind), 7))
+              .child(div().min_w(0).truncate().text_size(11.5).text_color(tm.foreground).child(KINDS[x.kind].label)))
+            .child(div().w(64).flex_none().text_size(11.5).text_color(INSTANT.has(x.kind) ? tm.dim : tm.foreground).text_right().child(INSTANT.has(x.kind) ? "–" : span(x.ms)))
+            .child(h_flex().w(70).flex_none().items_center().gap(5)
+              .when(Boolean(m), (r) => r.child(dot(colorOf(tm, m.color), 7)).child(div().text_size(11.5).text_color(tm.muted).child(m.name))))
+            .child(v_flex().flex_1().min_w(0)
+              .child(div().truncate().text_size(11.5).text_color(tm.foreground).child(x.task.title || "Untitled"))
+              .when(Boolean(x.text), (r) => r.child(div().truncate().text_size(10.5).text_color(tm.dim).child(x.text))));
+        }))))
+      .when(list.length > INC_SHOWN, (el) => el.child(h_flex().id(`inc-more-${id}`).cursor_pointer().text_size(11).text_color(tm.accent)
+        .on_click((_e, cx) => { this.allInc = !this.allInc; cx.notify(); })
+        .child(this.allInc ? "Show fewer" : `Show all ${list.length}`)));
   }
 
   // Round times across the window: hours, or midnights for the week.
@@ -246,7 +316,8 @@ export class RosterView extends View {
                 .when(x.pileUp, (el) => el.bg(shade(tm.done ?? tm.accent, "14")))
                 .child(this.nameCell(g, x, h))
                 .child(this.track(g, x, W, from, h));
-            }))))))
+            })))
+          .child(this.incidents(g, from, now)))))
         .when(quiet.length > 0, (el) => el.child(div().pt(14).text_size(11).text_color(tm.dim).child(
           `${quiet.join(" and ")}: ${quiet.length === 1 ? "its team has" : "their teams have"} no board with tasks, so ${quiet.length === 1 ? "it is" : "they are"} not shown. Each machine has its own team.`))));
   }

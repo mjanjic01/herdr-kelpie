@@ -70,6 +70,38 @@ Read `board.json`. It holds:
 
 The engine updates `board.json` within a few seconds of a change.
 
+### Where the time went
+
+To analyse how the board works (why tasks wait, how long agents wait for the
+person, how full their context gets), read `state.json`. Its `tasks` keep
+every run in `runs`. Times are milliseconds since 1970.
+
+- `run.end` is `{ at, reason, note? }`. The reason is one of `result`,
+  `stopped`, `reassigned`, `moved`, `gone` (the terminal ended with no
+  result), `limit-switch`, `restart`, `answered` or `other`. If the old free
+  text says more, `note` keeps it.
+- `run.events` lists what happened during the run, as `{ at, kind }`:
+  - `asked` and `answered`: a question the agent asked through a `blocked`
+    result, and the answer.
+  - `prompt` and `prompt-cleared`: the terminal waits for the person, for a
+    question or a permission.
+  - `stall` and `stall-cleared`: the agent had not started, or stopped
+    without writing a result.
+  - `limit` (with `program` and `until`) and `limit-cleared`.
+  - `slot` and `slot-cleared`: the agent waited for a browser slot.
+  If a span is still open at the end of the run, the end of the run closes it.
+- `run.context` is `{ peak, last, window, compactions }`, and `run.tokens` is
+  `{ in, cachedIn, out }`. The engine reads them from the agent's transcript
+  once a minute (numbers only). Each compaction is `{ at, preTokens, ms,
+  trigger }`. Codex gives the `window`. For Claude Code, `window` is null.
+- `task.waits` lists the times the task sat in In progress with no run, as
+  `{ from, to, why, text }`. `to` is null while it still waits. `why` is one
+  of `gate-memory`, `gate-load`, `limit`, `member`, `deps`, `folder`, `slot`
+  or `queue`.
+
+Runs from before these records have only `history` lines for the same
+facts.
+
 ## Write a request
 
 A request is one JSON object in one file. To write one:

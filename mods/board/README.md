@@ -25,7 +25,12 @@ The work runs in a board engine on each machine, not in this mod.
 - `watch.js` (the Watch tab: every board's tasks by urgency) and `roster.js`
   (the Team tab: a Gantt chart of each team's runs) cover every board on
   every machine. They open as tabs from the palette ("Board watch", "Board
-  team") or the board's settings menu.
+  team") or the board's settings menu. `incidents.js` works out the Team
+  tab's incident log: the times a task did not move on, and why.
+- The engine records what happened to each run and task (`observe()` and
+  `contexts()` in `engine.mjs`): run events, end reasons, task waits, and
+  context and token numbers from the transcripts. `engine/README.md`
+  describes the fields.
 - In the markdown editor (`mdeditor.js`), the two sides scroll together:
   scroll either one and the other shows the same part of the text.
   `mdsync.js` maps the offsets between the blocks of the text.
