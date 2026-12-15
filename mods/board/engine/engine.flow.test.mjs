@@ -605,24 +605,34 @@ test("a parked task waits for a pull request: when it merges, the session hears 
   } finally { s.cleanup(); }
 });
 
-test("watch-ask: a fast answer (no idle seen between asking and answering) still clears it, by the core's turn count", () => {
+test("watch-ask and the core's turn count: the asking turn ending is no answer; the next turn is, even a fast one", () => {
   const s = watched();
   try {
     const made = s.ask({ title: "Task A", folder: s.folder, assignee: "Bo", column: "backlog" });
     s.pass();
     const wt = sessionOf(s)[0].address;
     const setTurn = (n) => { const c = s.core(); c.terminals.find((k) => k.address === wt).turn = n; fs.writeFileSync(path.join(s.root, "core.json"), JSON.stringify(c)); };
-    s.setStatus(wt, "working"); setTurn(87);
+    const asking = () => JSON.parse(fs.readFileSync(path.join(s.home, "state.json"), "utf8")).watchers[board].asking;
     const board = JSON.parse(fs.readFileSync(path.join(s.home, "boards.json"), "utf8"))[0].id;
+    // It asks during turn 87; that turn ends and the count moves to 88: still waiting for the person.
+    s.setStatus(wt, "working"); setTurn(87);
     s.ask({ op: "watch-ask", board, id: made.id, question: "Push when green?" });
-    let st = JSON.parse(fs.readFileSync(path.join(s.home, "state.json"), "utf8"));
-    assert.equal(st.watchers[board].asking.turn, 87);
-    s.pass();                              // still its asking turn: the question stays
-    assert.ok(JSON.parse(fs.readFileSync(path.join(s.home, "state.json"), "utf8")).watchers[board].asking);
-    setTurn(88); s.setStatus(wt, "done"); s.pass();   // the person answered and its answer turn ended before any pass saw it idle
-    st = JSON.parse(fs.readFileSync(path.join(s.home, "state.json"), "utf8"));
-    assert.equal(st.watchers[board].asking, null);
+    assert.equal(asking().turn, 87);
+    setTurn(88); s.setStatus(wt, "done"); s.pass(); s.pass();
+    assert.ok(asking(), "the asking turn's own end cleared the question");
+    assert.equal(asking().idleTurn, 88);
+    assert.match(s.task(made.id).attention, /Push when green/);
+    // The person answers; that turn ends before any pass saw it working.
+    setTurn(89); s.pass();
+    assert.equal(asking(), null);
     assert.equal(s.task(made.id).attention, null);
+    // A fast answer: no pass saw it stop between asking (turn 90) and the answer turn's end (92).
+    s.setStatus(wt, "working"); setTurn(90);
+    s.ask({ op: "watch-ask", board, id: made.id, question: "Merge it?" });
+    s.pass();
+    assert.ok(asking());
+    setTurn(92); s.setStatus(wt, "done"); s.pass();
+    assert.equal(asking(), null);
   } finally { s.cleanup(); }
 });
 

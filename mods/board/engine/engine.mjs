@@ -2287,14 +2287,20 @@ async function watchPass() {
     // It asks the person something: the board says so once, like for a member in the background.
     if (st === "blocked" && ww.alerted !== "blocked") event("warning", `${wd.name} needs you`, `${path.basename(b.folder)}: its watchdog session asks you something`, { terminal: ww.terminal, sound: "blocked" });
     if ((st ?? null) !== (ww.alerted ?? null)) { ww.alerted = st ?? null; dirty = true; }
-    // Its question to the person ends when they answer: a new turn starts in its session (the core's
-    // turn count goes past the one it asked in), or, on a core without turns, it goes idle and then works again.
-    // A fast answer can start the next turn between two passes, so the turn count is what we trust.
+    // Its question to the person ends when they answer. The core's turn count can move when a turn
+    // ends, so the turn it asked in ending is not an answer. Answered: the count moved past the one seen
+    // when it first stopped after asking, or two turns past the asking one (a fast answer, before any pass
+    // saw it stop), or, on a core without turns, it stopped and then works again.
     if (ww.asking) {
+      const a0 = ww.asking;
       const turn = ww.terminal ? term(ww.terminal)?.turn : null;
-      const answered = typeof turn === "number" && typeof ww.asking.turn === "number" && turn > ww.asking.turn;
-      if (!answered && (st === "idle" || st === "done")) { if (!ww.asking.seenIdle) { ww.asking.seenIdle = true; dirty = true; } }
-      else if (answered || (st === "working" && ww.asking.seenIdle) || !ww.terminal) {
+      const num = (x) => typeof x === "number";
+      const answered = num(turn) && ((num(a0.idleTurn) && turn > a0.idleTurn) || (num(a0.turn) && turn >= a0.turn + 2));
+      if (!answered && (st === "idle" || st === "done")) {
+        if (!a0.seenIdle) { a0.seenIdle = true; dirty = true; }
+        if (num(turn) && !num(a0.idleTurn)) { a0.idleTurn = turn; dirty = true; }
+      }
+      else if (answered || (st === "working" && a0.seenIdle) || !ww.terminal) {
         const a = ww.asking;
         ww.asking = null;
         if (a.task && task(a.task)?.attention === a.card) updateTask(a.task, { attention: null });
