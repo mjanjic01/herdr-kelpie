@@ -605,6 +605,27 @@ test("a parked task waits for a pull request: when it merges, the session hears 
   } finally { s.cleanup(); }
 });
 
+test("watch-ask: a fast answer (no idle seen between asking and answering) still clears it, by the core's turn count", () => {
+  const s = watched();
+  try {
+    const made = s.ask({ title: "Task A", folder: s.folder, assignee: "Bo", column: "backlog" });
+    s.pass();
+    const wt = sessionOf(s)[0].address;
+    const setTurn = (n) => { const c = s.core(); c.terminals.find((k) => k.address === wt).turn = n; fs.writeFileSync(path.join(s.root, "core.json"), JSON.stringify(c)); };
+    s.setStatus(wt, "working"); setTurn(87);
+    const board = JSON.parse(fs.readFileSync(path.join(s.home, "boards.json"), "utf8"))[0].id;
+    s.ask({ op: "watch-ask", board, id: made.id, question: "Push when green?" });
+    let st = JSON.parse(fs.readFileSync(path.join(s.home, "state.json"), "utf8"));
+    assert.equal(st.watchers[board].asking.turn, 87);
+    s.pass();                              // still its asking turn: the question stays
+    assert.ok(JSON.parse(fs.readFileSync(path.join(s.home, "state.json"), "utf8")).watchers[board].asking);
+    setTurn(88); s.setStatus(wt, "done"); s.pass();   // the person answered and its answer turn ended before any pass saw it idle
+    st = JSON.parse(fs.readFileSync(path.join(s.home, "state.json"), "utf8"));
+    assert.equal(st.watchers[board].asking, null);
+    assert.equal(s.task(made.id).attention, null);
+  } finally { s.cleanup(); }
+});
+
 test("watch-ask: the board rings, marks the card, and clears it once the person answers in the session", () => {
   const s = watched();
   try {

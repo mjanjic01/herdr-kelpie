@@ -401,7 +401,7 @@ async function look() {
   try {
     const list = await core.call("terminal.list", {});
     const terminals = (list.terminals ?? []).filter((k) => !k.address.includes("/"))
-      .map((k) => ({ address: k.address, state: k.state, status: statusOf(k.status), msg: msgOf(k.status), kind: kindOf(k.status), statusAt: k.status_ms ?? null, cwd: k.foreground?.cwd ?? k.cwd ?? null, pid: k.foreground?.pid ?? null, labels: k.labels ?? {} }));
+      .map((k) => ({ address: k.address, state: k.state, status: statusOf(k.status), msg: msgOf(k.status), kind: kindOf(k.status), statusAt: k.status_ms ?? null, cwd: k.foreground?.cwd ?? k.cwd ?? null, pid: k.foreground?.pid ?? null, labels: k.labels ?? {}, turn: typeof k.turn === "number" ? k.turn : null }));
     let spaces = world.spaces;
     let fresh = false;
     try {
@@ -2287,10 +2287,14 @@ async function watchPass() {
     // It asks the person something: the board says so once, like for a member in the background.
     if (st === "blocked" && ww.alerted !== "blocked") event("warning", `${wd.name} needs you`, `${path.basename(b.folder)}: its watchdog session asks you something`, { terminal: ww.terminal, sound: "blocked" });
     if ((st ?? null) !== (ww.alerted ?? null)) { ww.alerted = st ?? null; dirty = true; }
-    // Its question to the person ends when they answer: its session goes idle after asking, then works again.
+    // Its question to the person ends when they answer: a new turn starts in its session (the core's
+    // turn count goes past the one it asked in), or, on a core without turns, it goes idle and then works again.
+    // A fast answer can start the next turn between two passes, so the turn count is what we trust.
     if (ww.asking) {
-      if (st === "idle" || st === "done") { if (!ww.asking.seenIdle) { ww.asking.seenIdle = true; dirty = true; } }
-      else if ((st === "working" && ww.asking.seenIdle) || !ww.terminal) {
+      const turn = ww.terminal ? term(ww.terminal)?.turn : null;
+      const answered = typeof turn === "number" && typeof ww.asking.turn === "number" && turn > ww.asking.turn;
+      if (!answered && (st === "idle" || st === "done")) { if (!ww.asking.seenIdle) { ww.asking.seenIdle = true; dirty = true; } }
+      else if (answered || (st === "working" && ww.asking.seenIdle) || !ww.terminal) {
         const a = ww.asking;
         ww.asking = null;
         if (a.task && task(a.task)?.attention === a.card) updateTask(a.task, { attention: null });
@@ -2948,7 +2952,8 @@ const OPS = {
     const wd = watchdogOf(teamById(b.team)?.members ?? []);
     const w = (watchers[b.id] ??= { queue: [], sent: [], spans: [], stopped: null });
     const card = t ? `${watchName(wd)} asks you: ${question}` : null;
-    w.asking = { question, at: Date.now(), task: t?.id ?? null, card, seenIdle: false };
+    const turn = w.terminal ? term(w.terminal)?.turn : null;
+    w.asking = { question, at: Date.now(), task: t?.id ?? null, card, seenIdle: false, turn: typeof turn === "number" ? turn : null };
     if (t) updateTask(t.id, (cur) => ({ ...cur, attention: card, updated: Date.now() }));
     event("warning", `${wd?.name ?? "The watchdog"} needs you`, `${path.basename(b.folder)}: ${question}`, { terminal: w.terminal ?? null, sound: "blocked" });
     dirty = true;
