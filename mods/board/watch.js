@@ -97,6 +97,7 @@ export class WatchView extends View {
     const r = activeRun(t);
     if (t.attention) { const n = noteOf(t); return { text: `${n.head ?? "Needs you"}: ${clip(plain(n.body), 140)}`, color: "blocked" }; }
     if (status === "blocked") return { text: `${m?.name ?? "The agent"} asks a question in its terminal`, color: "blocked" };
+    if (t.watch?.waiting) return { text: `Waits for ${t.watch.waiting.text} · the watchdog watches`, color: "muted" };
     if (status === "limited") return { text: limitLine(runLimit(r), m?.name, prog?.name), color: "muted" };
     if (group === "paused" && t.slotWait) return { text: t.slotWait, color: "dim" };
     if (group === "queued") {
@@ -179,6 +180,7 @@ export function watchBuckets(now = Date.now()) {
   for (const t of tasks()) {
     const g = groupOf(t, activeRun(t) ? liveStatus(t) : null, now);
     if (g) buckets[g].push(t);
+
   }
   for (const g of GROUPS) buckets[g.id].sort(g.sort);
   return buckets;

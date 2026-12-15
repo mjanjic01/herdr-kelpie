@@ -27,6 +27,8 @@ The work runs in a board engine on each machine, not in this mod.
   every machine. They open as tabs from the palette ("Board watch", "Board
   team") or the board's settings menu. `incidents.js` works out the Team
   tab's incident log: the times a task did not move on, and why.
+- `watchdog.js` draws the board's watchdog pill and its on/off switch. The
+  engine runs the watchdog session itself (`watchPass()` in `engine.mjs`).
 - The engine records what happened to each run and task (`observe()` and
   `contexts()` in `engine.mjs`): run events, end reasons, task waits, and
   context and token numbers from the transcripts. `engine/README.md`

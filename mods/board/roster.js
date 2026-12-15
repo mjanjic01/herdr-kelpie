@@ -8,7 +8,7 @@
 import { View, div, PathBuilder, Background } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { theme, openOverlay } from "herdr";
-import { MOD, PALETTE, served, stateOf, tasks, activeRun, runStatus, member, ctxOfTask, boardById, capacityOf } from "./state.js";
+import { isWatchdog, MOD, PALETTE, served, stateOf, tasks, activeRun, runStatus, member, ctxOfTask, boardById, capacityOf } from "./state.js";
 import { statusGlyph, section, titleRow, dot, colorOf, chips } from "./ui.js";
 import { span } from "./timeline.js";
 import { incidentsOf, totals, KINDS, INSTANT, youSpans, limitSpans } from "./incidents.js";
@@ -54,7 +54,7 @@ export function rosterOf(machines, stateOfM, allTasks, memberOf, from, now = Dat
       if (!boards?.length) continue;
       const mine = allTasks.filter((t) => (t.machine ?? null) === machine && boards.includes(t.board));
       if (!mine.length) continue; // a board with no tasks yet: nothing to show for its team
-      const members = team.members.map((m) => {
+      const members = team.members.filter((m) => !isWatchdog(m)).map((m) => {
         const bars = [];
         const queue = [];
         let running = 0;
@@ -85,10 +85,41 @@ export function rosterOf(machines, stateOfM, allTasks, memberOf, from, now = Dat
         return { member: m, bars, lanes: Math.max(1, ends.length), running, queue, last, limit: gate?.until > now ? gate.until : null };
       });
       for (const x of members) x.pileUp = x.queue.length > 0 && members.some((y) => y !== x && !y.running);
-      out.push({ machine, team, boards: boards.length, members, tasks: mine });
+      out.push({ machine, team, boards: boards.length, members, tasks: mine, watchdog: watchdogRow(team, st, boards, from, now) });
     }
   }
   return out;
+}
+
+// The team's Watchdog, a row of its own under the members: when its board
+// sessions worked or waited for the person (watchers[board].spans in the
+// engine's state). It never works on a task, so it is not in the members' counts.
+export function watchdogRow(team, st, boardIds, from, now = Date.now()) {
+  const wd = team.members.find(isWatchdog);
+  if (!wd) return null;
+  const bars = [];
+  let last = 0;
+  let running = 0;
+  for (const bid of boardIds) {
+    const w = st?.watchers?.[bid];
+    if (!w) continue;
+    for (const sp of w.spans ?? []) {
+      const end = sp.end ?? now;
+      last = Math.max(last, sp.end ?? 0);
+      if (end < from) continue;
+      bars.push({ board: bid, span: sp, start: Math.max(from, sp.start), end: Math.max(end, sp.start + 1000), going: !sp.end });
+    }
+    if (w.terminal && !w.stopped) running++;
+  }
+  bars.sort((a, b) => a.start - b.start);
+  const ends = [];
+  for (const b of bars) {
+    let lane = ends.findIndex((e) => e <= b.start);
+    if (lane < 0) { lane = ends.length; ends.push(0); }
+    ends[lane] = b.end;
+    b.lane = lane;
+  }
+  return { member: wd, bars, lanes: Math.max(1, ends.length), running, last };
 }
 
 export class RosterView extends View {
@@ -197,6 +228,47 @@ export class RosterView extends View {
       .bg(shade(colorOf(tm, KINDS[inc.kind].color), "33")).border_l(1).border_r(1).border_color(colorOf(tm, KINDS[inc.kind].color))] : [];
     return div().id(`rt-${group.machine ?? ""}-${group.team.id}-${x.member.id}`).relative().w(W).h(h).flex_none().border_l(1).border_color(tm.border)
       .children(grid).children(band).children(bars);
+  }
+
+  // The Watchdog's row: its name and its sessions, then its working (green) and
+  // waiting-for-you (red) times.
+  watchName(group, x, h) {
+    const tm = theme();
+    const m = x.member;
+    const now = x.running ? `${x.running} session${x.running === 1 ? "" : "s"} open` : x.last ? `last worked ${since(x.last)} ago` : "no session yet";
+    return v_flex().id(`rnw-${group.machine ?? ""}-${group.team.id}`).w(NAME_W).h(h).flex_none().justify_center().gap(1).pr(10).cursor_pointer()
+      .hover((st) => st.opacity(0.8)).tooltip(`${m.name}, the board's Watchdog: open in Teams`)
+      .on_click(() => this.openMember(group.machine, group.team.id, m.id))
+      .child(h_flex().items_center().gap(6)
+        .child(dot(colorOf(tm, m.color), 8))
+        .child(div().text_size(12.5).font_semibold().text_color(tm.foreground).child(m.name))
+        .child(div().min_w(0).truncate().text_size(10.5).text_color(tm.dim).child("Watchdog"))
+        .child(div().flex_1())
+        .when(x.bars.some((b) => b.going && b.span.state === "working"), (el) => el.child(statusGlyph("working", 11))))
+      .child(div().pl(14).text_size(10.5).truncate().text_color(x.running ? tm.muted : tm.dim).child(now));
+  }
+  watchTrack(group, x, W, from, h) {
+    const tm = theme();
+    const ms = this.window.ms;
+    const px = (t) => ((t - from) / ms) * W;
+    const grid = this.ticks(from).map((t, i) => div().id(`rgw-${group.machine ?? ""}-${group.team.id}-${i}`).absolute().top(0).left(px(t)).w(1).h(h)
+      .bg(shade(tm.border, new Date(t).getHours() === 0 ? "ff" : "66")));
+    const bars = x.bars.map((b, i) => {
+      const color = b.span.state === "blocked" ? tm.blocked : tm.working;
+      const x0 = px(b.start);
+      const w = Math.min(W - x0, Math.max(b.going ? 8 : 3, px(b.end) - x0));
+      const board = base(boardById(group.machine, b.board)?.folder) ?? "board";
+      const tip = [board, b.span.state === "blocked" ? "waited for you" : "working", `${stamp(b.span.start)} to ${b.going ? "now" : stamp(b.span.end)}`, span((b.span.end ?? Date.now()) - b.span.start)].join(" · ");
+      return div().id(`rbw-${group.machine ?? ""}-${b.board}-${b.span.start}-${i}`).absolute().left(x0).top(PADY + b.lane * LANE).w(w).h(BAR).rounded(4).overflow_hidden()
+        .bg(tm.background).border_1().border_color(color)
+        .tooltip(tip)
+        .child(div().absolute().top(0).left(0).size_full().bg(shade(color, "66")))
+        .when(b.going, (el) => el.child(div().absolute().right(0).top(0).w(3).h_full().bg(color).loop("opacity", { from: 0.2, to: 1, period: 1400 })))
+        .when(w > 60, (el) => el.child(div().absolute().left(5).right(5).top(0).h_full().flex().items_center()
+          .child(div().min_w(0).truncate().text_size(10).text_color(tm.foreground).child(b.span.state === "blocked" ? `needs you · ${board}` : board))));
+    });
+    return div().id(`rtw-${group.machine ?? ""}-${group.team.id}`).relative().w(W).h(h).flex_none().border_l(1).border_color(tm.border)
+      .children(grid).children(bars);
   }
 
   // Under the chart: where the team's time went. Totals per kind (a click
@@ -316,7 +388,15 @@ export class RosterView extends View {
                 .when(x.pileUp, (el) => el.bg(shade(tm.done ?? tm.accent, "14")))
                 .child(this.nameCell(g, x, h))
                 .child(this.track(g, x, W, from, h));
-            })))
+            }))
+            // The Watchdog, under a stronger line: it works for the board, not on tasks.
+            .when(Boolean(g.watchdog), (el) => {
+              const x = g.watchdog;
+              const h = Math.max(44, x.lanes * LANE - (LANE - BAR) + PADY * 2);
+              return el.child(h_flex().id(`rrw-${g.machine ?? ""}-${g.team.id}`).w_full().items_start().pl(10).border_t(2).border_color(tm.border)
+                .child(this.watchName(g, x, h))
+                .child(this.watchTrack(g, x, W, from, h)));
+            }))
           .child(this.incidents(g, from, now)))))
         .when(quiet.length > 0, (el) => el.child(div().pt(14).text_size(11).text_color(tm.dim).child(
           `${quiet.join(" and ")}: ${quiet.length === 1 ? "its team has" : "their teams have"} no board with tasks, so ${quiet.length === 1 ? "it is" : "they are"} not shown. Each machine has its own team.`))));

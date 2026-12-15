@@ -38,6 +38,10 @@ A task's full timeline: a row per member with their runs and time worked, an arr
 | ![The Watch tab](screenshots/watch.png) | ![The Team tab](screenshots/team.png) |
 | The Watch tab: every task on every board and machine, sorted by how much it needs you. A task that needs you (with Unblock ↗), one paused at a usage limit, the agents working now, a task waiting for a busy member, Review, and what finished today | The Team tab: each team's last 8 hours as a Gantt chart, a row per member and a bar per run, colored by task, so one task moves down the rows as it is handed on. The time waited for you and at a usage limit is hatched, and Bo is marked because a task waits for him while Tess is idle |
 
+![The watchdog on a board](screenshots/watchdog.png)
+
+The watchdog: Wes, the board's Watchdog, asks you a question. His pill in the header turns red, the question shows on the card it is about, and a toast rings once. On the Review card he shows what the task waits for outside the team. Click the pill to see his session, and use its switch to turn him on or off for the board.
+
 ## Install
 
 1. Copy the `mods/board/` folder into `~/.config/herdr-app/mods/`.
@@ -98,6 +102,17 @@ The most common way a team wastes runs is a Builder and a Reviewer that send a t
 - End the loop after the person decides. After the person settles a question, the next review checks that the decision is in place and that the checks pass. New findings go to the person as notes, not into another round.
 
 You set these in Teams: each member's brief is yours to edit. The Starter team only applies to a new install.
+
+### The watchdog
+
+A team can have one member with the role "Watchdog" (add one under WATCHDOG in Teams). It never works on a task. For each board that turns it on, the engine keeps one long session of it in the background. The engine sends it what happens on the board: a task that stops for you, a loop pause, a run that ended without a result, the run limit, and changes to a pull request in Review. It unblocks what its brief lets it decide, for example with a note and a restart, and asks you about the rest. Its brief decides what it may do, including merges. The only thing the engine blocks is typing into a member's terminal.
+
+- The pill in the board's header shows its state: off, watching, working or needs you. A click opens its session as a peek, where you can talk to it. The switch turns it on or off for that board.
+- When it needs you, it tells the board (`watch-ask`): the pill turns red, the question goes on the task's card, and a toast rings once. Board events wait until you answer in its session.
+- When a task waits for something outside the team, such as a review, it parks the task in Backlog and marks the card ("Waits for … · Wes watches"). With a pull request link, the engine tells it when that pull request merges or closes.
+- It runs on Claude Code or Codex. It keeps its own notes, which a new session reads first. Removing the board ends the session and deletes its folder.
+
+`mods/board/engine/README.md` has the details.
 
 `mods/board/README.md` describes how it is built, and `RECIPE.md` describes how to build it from scratch.
 

@@ -3,11 +3,12 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Popover } from "gpui-base";
 import { theme, props, openOverlay, closeOverlay, run, focused, notify, panes } from "herdr";
-import { depsOpen, depsLine, DEP_DONE, unblockInTab, COLUMNS, MOD, tasks, tasksOf, team, member, column, activeRun, liveStatus, runLimit, updateTask, launch, boardSettings, setBoardSettings, setBoardTeam, boardOfSpace, teamsOf, stateOf, outdated, lead, poll, keepEngines, served, request, programTable, uid, programs, knownNow, ago, spaces, busyOn, openFile } from "./state.js";
+import { depsOpen, depsLine, DEP_DONE, unblockInTab, COLUMNS, MOD, tasks, tasksOf, team, teamWorkers, watchdogOf, member, column, activeRun, liveStatus, runLimit, updateTask, launch, boardSettings, setBoardSettings, setBoardTeam, boardOfSpace, teamsOf, stateOf, outdated, lead, poll, keepEngines, served, request, programTable, uid, programs, knownNow, ago, spaces, busyOn, openFile } from "./state.js";
 import { button, tiny, memberChip, programIcon, statusGlyph, STATUS_WORDS, colorOf, dot, SPINNER } from "./ui.js";
 import { noteOf, plain, clip } from "./note.js";
 import { limitLine } from "./limit.js";
 import { openWatch } from "./watch.js";
+import { watchPill } from "./watchdog.js";
 
 const CARD_W = 250;
 const PR_SHOWN = 2; // PR numbers a card shows before "+N"
@@ -182,6 +183,9 @@ export class Board extends View {
       .when(!run && !DEP_DONE.has(t.column) && Boolean(depsLine(t)), (el) => el.child(div().text_size(11).text_color(tm.dim).child(depsLine(t))))
       .when(Boolean(t.queued && !run && t.column === "doing" && !depsLine(t)), (el) => el.child(div().text_size(11).text_color(tm.dim).child(t.wait || waitText(t, m))))
       .when(Boolean(t.warn), (el) => el.child(div().text_size(11).text_color(tm.done ?? tm.dim).child(t.warn)))
+      // The board's Watchdog on this task: looking now, or what the task waits for outside the team.
+      .when(Boolean(t.watch?.waiting), (el) => el.child(div().text_size(11).text_color(tm.muted)
+        .child(`Waits for ${t.watch.waiting.text} · ${watchdogOf()?.name ?? "the watchdog"} watches`)))
       .when(status === "limited", (el) => el.child(div().text_size(11).text_color(tm.muted).child(limitLine(runLimit(run), m?.name, prog?.name))))
       .when(Boolean(t.slotWait && run), (el) => el.child(div().text_size(11).text_color(tm.dim).child(t.slotWait)))
       .when(Boolean(t.worktree?.branch), (el) => el.child(div().text_size(10.5).text_color(tm.dim).truncate().child(`⎇ ${t.worktree.branch}`)))
@@ -339,9 +343,10 @@ export class Board extends View {
         .child(dot(tm.blocked, 8)).child(`busy (${gate.why}): no new starts`)))
       .when(limited > 0, (el) => el.child(h_flex().items_center().gap(5).text_size(11.5).text_color(tm.muted).child(statusGlyph("limited", 8)).child(`${limited} at usage limit`)))
       .child(div().flex_1())
+      .when(Boolean(watchPill(space, tm)), (el) => el.child(watchPill(space, tm)))
       .child(this.settingsMenu(s))
       .child(div().w(1).h(20).bg(tm.border).mx(4))
-      .child(h_flex().items_center().gap(4).children(team().map((m) => memberChip(m, { short: true, id: `hm-${m.id}`, action: () => this.openTeams(m.id) }))))
+      .child(h_flex().items_center().gap(4).children(teamWorkers().map((m) => memberChip(m, { short: true, id: `hm-${m.id}`, action: () => this.openTeams(m.id) }))))
       .child(button("new-task", "+ Task", () => this.newTask(), { primary: true }))
       .when(Boolean(overlay), (el) => el
         .child(button("dock", "Dock as tab", () => { if (space) run("tab.new", { name: "Board", space: space.id, mod: MOD, props: { space: space.id } }); closeOverlay(overlay); }, { disabled: !space }))

@@ -121,6 +121,7 @@ function tasksOn(machine) {
     ...t, machine,
     space: qual(machine, t.space),
     runs: (t.runs ?? []).map((r) => ({ ...r, terminal: qual(machine, r.terminal), space: qual(machine, r.space), tab: qual(machine, r.tab) })),
+    ...(t.watch?.run ? { watch: { ...t.watch, run: { ...t.watch.run, terminal: qual(machine, t.watch.run.terminal) } } } : {}),
   }));
 }
 
@@ -169,6 +170,18 @@ function ctxTeam(ctx = pass?.ctx) {
   return null;
 }
 export const team = (ctx) => ctxTeam(ctx)?.members ?? [];
+// The team's Watchdog (its role says so): it works for the whole board, never on
+// a task, so pickers, chips and the roster leave it out (see watchdog.js).
+export const isWatchdog = (m) => /watchdog/i.test(m?.role ?? "");
+export const watchdogOf = (ctx) => team(ctx).find(isWatchdog) ?? null;
+export const teamWorkers = (ctx) => team(ctx).filter((m) => !isWatchdog(m));
+// A board's watchdog session, from its engine (watchers in state.json): its
+// terminal (qualified), state, queue of events not yet sent, and its spans.
+export const watcherOf = (machine, boardId) => {
+  const w = stateOf(machine)?.watchers?.[boardId];
+  return w ? { ...w, terminal: qual(machine, w.terminal) } : null;
+};
+export const watchSessionOp = (machine, boardId, action) => request(machine, { op: "watch-session", board: boardId, action });
 export const member = (ref, ctx) => {
   if (!ref) return null;
   const key = String(ref).trim().toLowerCase();

@@ -48,6 +48,17 @@ if (cmd === "connect") {
   s.terminals.push({ address, state: "live", status: "working", labels, cwd });
   write(s);
   process.stdout.write(JSON.stringify({ address }) + "\\n");
+} else if (cmd === "send") {
+  const s = read();
+  let only = null;
+  const args = [];
+  for (let i = 0; i < rest.length; i++) { if (rest[i] === "--if") only = rest[++i]; else if (!rest[i].startsWith("--")) args.push(rest[i]); }
+  const [address, text] = args;
+  const k = s.terminals.find((x) => x.address === address);
+  if (!k || k.state !== "live" || k.status === "blocked" || (only && k.status !== only)) { process.stderr.write("not sent\\n"); process.exit(1); }
+  (s.sent ??= []).push({ address, text, only });
+  write(s);
+  process.stdout.write("{}\\n");
 } else if (cmd === "kill") {
   const s = read();
   for (const k of s.terminals) if (k.address === rest[0]) k.state = "exited";
@@ -73,8 +84,12 @@ function scratch() {
   ] }]));
   // "fake" runs `true`: the engine only checks that it is installed.
   fs.writeFileSync(path.join(home, "settings.json"), JSON.stringify({ autopilot: true, niceness: 0, gatePressure: 0, gateLoad: 0, programs: { fake: { name: "Fake", run: ["true"] } }, runLimitV2: true }));
+  // A fake gh: `pr view <url> --json state` answers from gh.json; anything else fails (as with no GitHub).
+  fs.mkdirSync(path.join(root, "bin"));
+  fs.writeFileSync(path.join(root, "gh.json"), "{}");
+  fs.writeFileSync(path.join(root, "bin", "gh"), `#!/bin/sh\nif [ "$1" = pr ] && [ "$2" = view ]; then s=$("${process.execPath}" -e 'const m=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const v=m[process.argv[2]];if(!v)process.exit(1);console.log(JSON.stringify({state:v}))' "${path.join(root, "gh.json")}" "$3") || exit 1; echo "$s"; exit 0; fi\nexit 1\n`, { mode: 0o755 });
   let n = 0;
-  const env = { ...process.env, FAKE_HC_STATE: state };
+  const env = { ...process.env, FAKE_HC_STATE: state, PATH: `${path.join(root, "bin")}:${process.env.PATH}` };
   const pass = () => execFileSync(process.execPath, [ENGINE, "--home", home, "--hc", hc, "--once"], { env, stdio: "pipe", timeout: 60000 });
   const core = () => JSON.parse(fs.readFileSync(state, "utf8"));
   const setStatus = (address, status) => { const s = core(); s.terminals.find((k) => k.address === address).status = status; fs.writeFileSync(state, JSON.stringify(s)); };
@@ -316,4 +331,306 @@ test("a usage limit moves a run to the member's fallback program", async () => {
     delete process.env.BOARD_SWITCH_CONFIRM_MS;
     s.cleanup();
   }
+});
+
+// ---- the watchdog ----
+
+// A board whose team has a Watchdog (Wes, on "claude", which runs `true` here)
+// and no wait before a stop is sent to it.
+function watched() {
+  const s = scratch();
+  const teams = JSON.parse(fs.readFileSync(path.join(s.home, "teams.json"), "utf8"));
+  teams[0].members.push({ id: "watch", name: "Wes", role: "Watchdog", program: "claude", model: "", color: "ansi3", capacity: 1, handoffs: [], secrets: [], args: [], brief: "## Watchdog\n\nYou unblock tasks." });
+  fs.writeFileSync(path.join(s.home, "teams.json"), JSON.stringify(teams));
+  const settings = JSON.parse(fs.readFileSync(path.join(s.home, "settings.json"), "utf8"));
+  settings.programs.claude = { name: "Claude Code", run: ["true"] };
+  settings.watchDelay = 0;
+  fs.writeFileSync(path.join(s.home, "settings.json"), JSON.stringify(settings));
+  // Each board turns its watchdog on (off by default).
+  s.ask({ op: "board-set", folder: s.folder, settings: { watchdog: true } });
+  return s;
+}
+const sessionOf = (s) => s.core().terminals.filter((k) => k.labels["board.watch"]);
+const sent = (s) => s.core().sent ?? [];
+
+test("a board whose team has a Watchdog gets one session, in the background, with its brief", () => {
+  const s = watched();
+  try {
+    s.ask({ title: "Something", folder: s.folder, assignee: "Bo", column: "todo" });
+    s.pass(); s.pass();
+    const live = sessionOf(s).filter((k) => k.state === "live");
+    assert.equal(live.length, 1);
+    assert.equal(live[0].labels["herdr.space"], undefined, "it has no Herdr tab");
+    assert.equal(live[0].labels["herdr.tab"], undefined);
+    const board = JSON.parse(fs.readFileSync(path.join(s.home, "boards.json"), "utf8"))[0];
+    const brief = fs.readFileSync(path.join(s.home, "watchdog", board.id, "brief.md"), "utf8");
+    assert.match(brief, /\[board event\]/);
+    assert.match(brief, /Only messages without that mark come from the person/);
+    assert.ok(fs.existsSync(path.join(s.home, "watchdog", "bin", "hc")));
+  } finally { s.cleanup(); }
+});
+
+test("a stop goes to the session as a marked board event, and only while the session is idle", () => {
+  const s = watched();
+  try {
+    s.ask({ title: "Warm up", folder: s.folder, assignee: "Bo", column: "todo" });
+    s.pass();
+    const wt = sessionOf(s)[0].address;
+    s.setStatus(wt, "working");
+    const { id } = blockedForBo(s);
+    s.pass(); s.pass();
+    assert.equal(sent(s).length, 0, "it typed while the session worked");
+    s.setStatus(wt, "blocked");
+    s.pass();
+    assert.equal(sent(s).length, 0, "it typed into the session's question");
+    const ev = JSON.parse(fs.readFileSync(path.join(s.home, "state.json"), "utf8")).events.filter((e) => e.title === "Wes needs you");
+    assert.equal(ev.length, 1);
+    assert.equal(ev[0].terminal, wt);
+    assert.equal(ev[0].sound, "blocked");
+    s.pass();
+    assert.equal(JSON.parse(fs.readFileSync(path.join(s.home, "state.json"), "utf8")).events.filter((e) => e.title === "Wes needs you").length, 1, "it rang twice");
+    s.setStatus(wt, "idle");
+    s.pass();
+    assert.equal(sent(s).length, 1);
+    const m = sent(s)[0];
+    assert.equal(m.address, wt);
+    assert.equal(m.only, "idle");
+    assert.match(m.text, /^\[board event\]/);
+    assert.match(m.text, new RegExp(`task ${id}`));
+    assert.match(m.text, /\n   > Bo needs you: I can only hand off to Cy/);
+    s.pass();
+    assert.equal(sent(s).length, 1, "the same stop went twice");
+  } finally { s.cleanup(); }
+});
+
+test("what piles up goes as one message, and a stop that ended before is dropped", () => {
+  const s = watched();
+  try {
+    s.ask({ title: "Warm up", folder: s.folder, assignee: "Bo", column: "todo" });
+    s.pass();
+    const wt = sessionOf(s)[0].address;
+    s.setStatus(wt, "working");
+    const a = blockedForBo(s, "First stop");
+    const ans = s.ask({ op: "assign", id: a.id, assignee: "Ana" }); // the person answers it first
+    assert.equal(ans.box, "done");
+    const made = s.ask({ title: "Ship it", folder: s.folder, assignee: "Bo", column: "review" });
+    const tj = JSON.parse(fs.readFileSync(path.join(s.home, "tasks.json"), "utf8"));
+    const t = tj.find((x) => x.id === made.id);
+    t.prs = [{ number: 42, url: "u", state: "OPEN", draft: false, review: "APPROVED", merge: "CLEAN", reviews: 1, reviewedAt: null }];
+    t.worktree = { path: s.folder, branch: "board/ship-it", base: "main", repo: s.folder };
+    fs.writeFileSync(path.join(s.home, "tasks.json"), JSON.stringify(tj));
+    s.pass(); s.pass();
+    s.setStatus(wt, "idle");
+    s.pass();
+    assert.equal(sent(s).length, 1);
+    assert.match(sent(s)[0].text, /Ship it/);
+    assert.match(sent(s)[0].text, /#42 u: OPEN, review APPROVED, merge state CLEAN/);
+    assert.doesNotMatch(sent(s)[0].text, /First stop/);
+  } finally { s.cleanup(); }
+});
+
+test("the board's switch ends the session; closing its tab stops it until Start", () => {
+  const s = watched();
+  try {
+    s.ask({ title: "Something", folder: s.folder, assignee: "Bo", column: "todo" });
+    s.pass();
+    const first = sessionOf(s)[0].address;
+    s.ask({ op: "board-set", folder: s.folder, settings: { watchdog: false } });
+    s.pass();
+    assert.ok(sessionOf(s).every((k) => k.state !== "live"));
+    s.ask({ op: "board-set", folder: s.folder, settings: { watchdog: true } });
+    s.pass();
+    const second = sessionOf(s).find((k) => k.state === "live");
+    assert.ok(second && second.address !== first);
+    // The person closes its tab: the terminal is gone, and it stays stopped.
+    const c = s.core(); c.terminals = c.terminals.filter((k) => k.address !== second.address); fs.writeFileSync(path.join(s.root, "core.json"), JSON.stringify(c));
+    const st = JSON.parse(fs.readFileSync(path.join(s.home, "state.json"), "utf8"));
+    const board = Object.keys(st.watchers)[0];
+    st.watchers[board].started -= 60000; fs.writeFileSync(path.join(s.home, "state.json"), JSON.stringify(st));
+    s.pass(); s.pass();
+    assert.equal(sessionOf(s).filter((k) => k.state === "live").length, 0);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(s.home, "state.json"), "utf8")).watchers[board].stopped.why, "ended");
+    const ans = s.ask({ op: "watch-session", board, action: "start" });
+    assert.equal(ans.box, "done", JSON.stringify(ans));
+    s.pass();
+    assert.equal(sessionOf(s).filter((k) => k.state === "live").length, 1);
+  } finally { s.cleanup(); }
+});
+
+test("watch-waiting puts what a task waits for on its card, and a new event clears it", () => {
+  const s = watched();
+  try {
+    const { id } = blockedForBo(s);
+    const ans = s.ask({ op: "watch-waiting", id, text: "a reviewer's review of #42" });
+    assert.equal(ans.box, "done", JSON.stringify(ans));
+    assert.equal(s.task(id).watch.waiting.text, "a reviewer's review of #42");
+    s.ask({ op: "assign", id, assignee: "Ana" }); // the stop is over
+    s.pass();
+    assert.equal(s.task(id).watch.waiting, null);
+  } finally { s.cleanup(); }
+});
+
+test("leftovers of the headless watchdog are cleaned up once", () => {
+  const s = watched();
+  try {
+    const made = s.ask({ title: "Old", folder: s.folder, assignee: "Bo", column: "review" });
+    const tj = JSON.parse(fs.readFileSync(path.join(s.home, "tasks.json"), "utf8"));
+    Object.assign(tj.find((x) => x.id === made.id), { attention: "Wes (Watchdog) asks you: Merge?", watch: { ask: { text: "x" }, runs: [{}], decisions: 2, waiting: { text: "w", key: null, at: 1 } } });
+    fs.writeFileSync(path.join(s.home, "tasks.json"), JSON.stringify(tj));
+    s.pass();
+    const t = s.task(made.id);
+    assert.equal(t.attention, null);
+    assert.equal(t.watch.ask, undefined);
+    assert.equal(t.watch.runs, undefined);
+    assert.equal(t.watch.decisions, undefined);
+  } finally { s.cleanup(); }
+});
+
+test("nobody can assign the watchdog a task, and without one there is no session", () => {
+  const s = watched();
+  try {
+    const made = s.ask({ title: "Something", folder: s.folder, assignee: "Bo", column: "todo" });
+    const ans = s.ask({ op: "assign", id: made.id, assignee: "Wes" });
+    assert.equal(ans.box, "failed");
+    assert.match(ans.error, /Watchdog and does not work on tasks/);
+  } finally { s.cleanup(); }
+  const s2 = scratch();
+  try {
+    blockedForBo(s2);
+    s2.pass(); s2.pass();
+    assert.equal(sessionOf(s2).length, 0);
+  } finally { s2.cleanup(); }
+});
+
+test("a session whose last turn nobody read yet (done) counts as idle", () => {
+  const s = watched();
+  try {
+    s.ask({ title: "Warm up", folder: s.folder, assignee: "Bo", column: "todo" });
+    s.pass();
+    const wt = sessionOf(s)[0].address;
+    s.setStatus(wt, "done");
+    blockedForBo(s, "A stop");
+    s.pass(); s.pass();
+    assert.equal(sent(s).length, 1);
+    assert.equal(sent(s)[0].only, null);
+    assert.match(sent(s)[0].text, /A stop/);
+  } finally { s.cleanup(); }
+});
+
+test("removing the board ends its watchdog session and removes its record and folder", () => {
+  const s = watched();
+  try {
+    const made = s.ask({ title: "Something", folder: s.folder, assignee: "Bo", column: "todo" });
+    s.pass();
+    const wt = sessionOf(s).find((k) => k.state === "live");
+    assert.ok(wt);
+    const board = JSON.parse(fs.readFileSync(path.join(s.home, "boards.json"), "utf8"))[0].id;
+    assert.ok(fs.existsSync(path.join(s.home, "watchdog", board, "brief.md")));
+    const ans = s.ask({ op: "board-remove", board, tasks: true });
+    assert.equal(ans.box, "done", JSON.stringify(ans));
+    assert.equal(s.task(made.id), undefined);
+    for (let i = 0; i < 30 && s.core().terminals.find((k) => k.address === wt.address).state === "live"; i++) execFileSync("sleep", ["0.1"]);
+    assert.equal(s.core().terminals.find((k) => k.address === wt.address).state, "exited");
+    assert.equal(JSON.parse(fs.readFileSync(path.join(s.home, "state.json"), "utf8")).watchers[board], undefined);
+    assert.ok(!fs.existsSync(path.join(s.home, "watchdog", board)));
+  } finally { s.cleanup(); }
+});
+
+test("toggling the watchdog off and on leaves exactly one session, and a stray watchdog terminal ends", async () => {
+  const s = watched();
+  try {
+    s.ask({ title: "Something", folder: s.folder, assignee: "Bo", column: "todo" });
+    s.pass();
+    for (let i = 0; i < 3; i++) {
+      s.ask({ op: "board-set", folder: s.folder, settings: { watchdog: false } });
+      s.pass();
+      s.ask({ op: "board-set", folder: s.folder, settings: { watchdog: true } });
+      s.pass();
+    }
+    for (const k of sessionOf(s).slice(0, -1)) assert.ok(await s.killed(k.address), `old session ${k.address} still runs`);
+    assert.equal(sessionOf(s).filter((k) => k.state === "live").length, 1);
+    // A watchdog terminal the board does not know (a kill that never happened).
+    const board = JSON.parse(fs.readFileSync(path.join(s.home, "boards.json"), "utf8"))[0].id;
+    const c = s.core(); c.terminals.push({ address: "t99", state: "live", status: "idle", labels: { "board.watch": board }, cwd: s.folder }); fs.writeFileSync(path.join(s.root, "core.json"), JSON.stringify(c));
+    s.pass();
+    assert.ok(await s.killed("t99"), "the stray session still runs");
+    assert.equal(sessionOf(s).filter((k) => k.state === "live").length, 1);
+  } finally { s.cleanup(); }
+});
+
+test("the session's brief says how this board works, with its real settings", () => {
+  const s = watched();
+  try {
+    s.ask({ op: "board-set", folder: s.folder, settings: { pickup: true } });
+    s.ask({ title: "Something", folder: s.folder, assignee: "Bo", column: "todo" });
+    s.pass();
+    const board = JSON.parse(fs.readFileSync(path.join(s.home, "boards.json"), "utf8"))[0].id;
+    // A restart writes the brief again, with the board's settings now.
+    s.ask({ op: "watch-session", board, action: "restart" });
+    s.pass();
+    const brief = fs.readFileSync(path.join(s.home, "watchdog", board, "brief.md"), "utf8");
+    assert.match(brief, /# How this board works/);
+    assert.match(brief, /pick-up on/);
+    assert.match(brief, /a task moved to To do starts again within seconds/);
+    assert.match(brief, /park it in Backlog, never in To do or In progress/);
+  } finally { s.cleanup(); }
+});
+
+test("a parked task waits for a pull request: when it merges, the session hears it once", () => {
+  const s = watched();
+  try {
+    s.ask({ title: "Warm up", folder: s.folder, assignee: "Bo", column: "todo" });
+    s.pass();
+    const wt = sessionOf(s)[0].address;
+    s.setStatus(wt, "idle");
+    const made = s.ask({ title: "Type-check apart", folder: s.folder, assignee: "Bo", column: "backlog" });
+    const url = "https://github.com/acme/app/pull/7461";
+    const bad = s.ask({ op: "watch-waiting", id: made.id, text: "#7461", pr: "not a url" });
+    assert.equal(bad.box, "failed");
+    const ans = s.ask({ op: "watch-waiting", id: made.id, text: "#7461 to merge into feature/identity-app", pr: url });
+    assert.equal(ans.box, "done", JSON.stringify(ans));
+    s.pass();
+    assert.equal(s.task(made.id).watch.waiting.pr, url, "the wait must stay while nothing happens");
+    assert.equal(sent(s).length, 0);
+    fs.writeFileSync(path.join(s.root, "gh.json"), JSON.stringify({ [url]: "MERGED" }));
+    // The engine checks a wait every few minutes; a new engine process checks at once.
+    s.pass(); s.pass();
+    const t = s.task(made.id);
+    assert.equal(t.watch.waiting, null);
+    assert.equal(sent(s).length, 1);
+    assert.match(sent(s)[0].text, /Type-check apart/);
+    assert.match(sent(s)[0].text, /It waited for: #7461 to merge into feature\/identity-app\. https:\/\/github.com\/acme\/app\/pull\/7461 is now MERGED/);
+    s.pass();
+    assert.equal(sent(s).length, 1, "it heard it twice");
+  } finally { s.cleanup(); }
+});
+
+test("watch-ask: the board rings, marks the card, and clears it once the person answers in the session", () => {
+  const s = watched();
+  try {
+    const made = s.ask({ title: "Task A", folder: s.folder, assignee: "Bo", column: "backlog" });
+    s.pass();
+    const wt = sessionOf(s)[0].address;
+    s.setStatus(wt, "working");
+    const board = JSON.parse(fs.readFileSync(path.join(s.home, "boards.json"), "utf8"))[0].id;
+    const ans = s.ask({ op: "watch-ask", board, id: made.id, question: "Stop Bo's run on task A? I recommend yes." });
+    assert.equal(ans.box, "done", JSON.stringify(ans));
+    let st = JSON.parse(fs.readFileSync(path.join(s.home, "state.json"), "utf8"));
+    assert.equal(st.watchers[board].asking.question, "Stop Bo's run on task A? I recommend yes.");
+    assert.ok(st.events.some((e) => e.title === "Wes needs you" && e.sound === "blocked"));
+    assert.equal(s.task(made.id).attention, "Wes (Watchdog) asks you: Stop Bo's run on task A? I recommend yes.");
+    s.setStatus(wt, "done"); s.pass();     // its turn ends: it waits
+    assert.ok(JSON.parse(fs.readFileSync(path.join(s.home, "state.json"), "utf8")).watchers[board].asking);
+    assert.equal(sent(s).length, 0, "its own question went to it as a stop");
+    blockedForBo(s, "Another stop");       // an event while it waits for the person: held
+    s.pass(); s.pass();
+    assert.equal(sent(s).length, 0, "an event went to it while it waited for the person");
+    s.setStatus(wt, "working"); s.pass();  // the person answered in its session
+    st = JSON.parse(fs.readFileSync(path.join(s.home, "state.json"), "utf8"));
+    assert.equal(st.watchers[board].asking, null);
+    assert.equal(s.task(made.id).attention, null);
+    s.setStatus(wt, "idle"); s.pass();     // then the held event goes out
+    assert.equal(sent(s).length, 1);
+    assert.match(sent(s)[0].text, /Another stop/);
+  } finally { s.cleanup(); }
 });

@@ -3,7 +3,7 @@
 import { View, div, svg, PathBuilder, Background } from "gpui-kit";
 import { v_flex, h_flex, InputState, TextView, ScrollHandle, Popover } from "gpui-base";
 import { theme, spaces, props, closeOverlay, openOverlay, run, exec, settings, notify, window } from "herdr";
-import { boardMates, depsOpen, DEP_DONE, depLoops, MOD, unblockInTab, COLUMNS, tasks, task, team, member, column, activeRun, liveStatus, runStatus, runLimit, updateTask, newTask, removeTask, removeTaskDir, where, launch, restart, endRun, tidy, goTo, paneOf, isLive, leftOver, nudge, reply, place, taskDir, knownNow, programs, ago, uid, attachments, copyIn, attach, detach, filesDir, pickFiles, openFile, removeWorktree, ctxOfTask, boardOfSpace, fileOf, homeNow, attachmentSrc, busyOn } from "./state.js";
+import { boardMates, depsOpen, DEP_DONE, depLoops, MOD, unblockInTab, COLUMNS, tasks, task, team, teamWorkers, member, column, activeRun, liveStatus, runStatus, runLimit, updateTask, newTask, removeTask, removeTaskDir, where, launch, restart, endRun, tidy, goTo, paneOf, isLive, leftOver, nudge, reply, place, taskDir, knownNow, programs, ago, uid, attachments, copyIn, attach, detach, filesDir, pickFiles, openFile, removeWorktree, ctxOfTask, boardOfSpace, fileOf, homeNow, attachmentSrc, busyOn } from "./state.js";
 import { button, tiny, label, field, fileChip, memberChip, programIcon, statusGlyph, STATUS_WORDS, section, chips, titleRow, closeButton, colorOf, dot } from "./ui.js";
 import { MarkdownEditor } from "./mdeditor.js";
 import { TextBlocks } from "./textblock.js";
@@ -92,7 +92,7 @@ export class TaskView extends View {
       title: t?.title ?? "", description: t?.description ?? "",
       space: t?.space ?? p.space ?? null, assignee: null, column: t?.column ?? "todo",
     };
-    this.draft.assignee = t?.assignee ?? (team(this.ctx())[0]?.id ?? null);
+    this.draft.assignee = t?.assignee ?? (teamWorkers(this.ctx())[0]?.id ?? null);
     this.draft.dependsOn = [...(t?.dependsOn ?? [])];
     this.depFilter = InputState.new({ placeholder: "Filter this board's tasks" });
     this.depFilter.on("change", (_e, cx) => cx.notify());
@@ -265,7 +265,7 @@ export class TaskView extends View {
   form(t, cx) {
     const tm = theme();
     const d = this.draft;
-    const members = team().map((m) => ({ id: m.id, label: `${m.name} · ${m.role}`, color: m.color }));
+    const members = teamWorkers().map((m) => ({ id: m.id, label: `${m.name} · ${m.role}`, color: m.color }));
     const chosen = this.spaceOf();
     const board = boardOfSpace(chosen);
     const files = this.files();
@@ -836,7 +836,7 @@ export class TaskView extends View {
       : this.wtCheck.wts.some((w) => w.dirty) ? `Its worktree ${this.wtCheck.wts[0].path.split("/").pop()} goes too, and its uncommitted changes will be lost. The branch stays.`
       : this.wtCheck.wts.length ? `Its worktree ${this.wtCheck.wts[0].path.split("/").pop()} goes too. The branch stays.` : null;
     const picker = this.pick === "assign"
-      ? chips("pa", team().map((x) => ({ id: x.id, label: `${x.name} · ${x.role}`, color: x.color })), t.assignee, (id, cx) => {
+      ? chips("pa", teamWorkers().map((x) => ({ id: x.id, label: `${x.name} · ${x.role}`, color: x.color })), t.assignee, (id, cx) => {
           this.pick = null; this.run(cx, () => updateTask(t.id, { assignee: id }));
         })
       : this.pick === "move"

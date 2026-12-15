@@ -191,6 +191,21 @@ answer to `done/<name>.json` or `failed/<name>.json`:
 
 Answers older than a day are deleted.
 
+## The watchdog
+
+A team can have one member whose role is "Watchdog". That member never works on a task, and nobody hands a task to it. For each board that turns it on (board setting `watchdog`, off by default; the switch on the watchdog pill in the board's header), the engine keeps one long-running session of it, in the background like a board agent without a tab. The person opens it from the board's header (a peek, which can also keep it as a tab) and talks to it there. When it asks the person something, the board shows "<name> needs you" with a sound.
+
+The engine tells the session what happens on the board, as messages that start with `[board event]`:
+
+- A task stops for the person: a member's blocked result, the pause after six hand-offs between the same two members, a run that ended without a result, or the run limit. A stop waits 45 seconds first, so the person can answer first.
+- A task in Review has a pull request that is new, or whose review, mergeability or state changed.
+
+It types only while the session is idle (`hc send --if idle`), never into a question, and sends what piled up as one message. A stop that ended before then is dropped. Text in an event that an agent wrote is quoted with ">"; the session's brief says that only unmarked messages come from the person.
+
+The session runs Claude Code (`--permission-mode auto`) or Codex (`--sandbox danger-full-access --ask-for-approval never`), with a full shell. It acts as its brief says, through its shell and this inbox (with "from": "<name> (Watchdog)"). The engine blocks one thing: typing into a member's terminal. The `hc` on its PATH refuses `send`, and Claude Code also denies it. Its brief is `watchdog/<board id>/brief.md`, and it keeps its own notes in `watchdog/<board id>/notes.md`, which a new session reads first.
+
+To show what a task waits for outside the team, the session writes `{"op": "watch-waiting", "id": "<task id>", "text": "a reviewer's review of #7350"}`; the card shows it until the task or its pull request changes. A task that waits for something outside the board belongs in Backlog (pick-up never takes it from there). With `"pr": "<GitHub pull request URL>"`, the engine checks that pull request every 3 minutes, and when it merges or closes, it clears the wait and tells the session, which moves the task back. The session's brief also explains how the board works (columns, Autopilot, pick-up, hand-offs, dependencies), with the board's settings when the session started. To ask the person, the session writes the question in its session and sends `{"op": "watch-ask", "board": "<board id>", "question": "...", "id": "<task id>"}`: the board rings once, shows the watchdog as needing the person, puts the question on the task's card (with `id`), and holds board events until the person answers in the session. `{"op": "watch-session", "board": "<board id or folder>", "action": "start" | "restart" | "stop"}` starts, restarts or stops the session. When the session ends (for example its tab is closed after it was kept as one), it stays stopped until it is started again. Turning the board's switch off, removing the watchdog from the team, or Autopilot off ends it. Removing the board (or the engine forgetting it) ends it and deletes `watchdog/<board id>/`. The session survives an engine restart and a closed Herdr window.
+
 ## Rules
 
 - If you are a member of the board team (your first message says that the

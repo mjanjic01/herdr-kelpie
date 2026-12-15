@@ -5,7 +5,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Popover } from "gpui-base";
 import { theme, props, closeOverlay, openOverlay, machines } from "herdr";
-import { MOD, team, member, uid, programs, knownNow, programsReady, modelCatalog, catalogNow, catalogAsked, PALETTE, capacityOf, teamsOf, teamById, served, setTeamMembers, teamOp, copyTeam, stateOf, SECRET_NAME, secretAccount, secretStatus, secretSet } from "./state.js";
+import { MOD, team, isWatchdog, member, uid, programs, knownNow, programsReady, modelCatalog, catalogNow, catalogAsked, PALETTE, capacityOf, teamsOf, teamById, served, setTeamMembers, teamOp, copyTeam, stateOf, SECRET_NAME, secretAccount, secretStatus, secretSet } from "./state.js";
 import { button, tiny, label, field, memberChip, programIcon, chips, section, titleRow, closeButton, colorOf, dot } from "./ui.js";
 import { modelState, needsSwitch, pickerItems, day } from "./models.js";
 import { MarkdownEditor } from "./mdeditor.js";
@@ -13,6 +13,22 @@ import { MarkdownEditor } from "./mdeditor.js";
 // "--a 'b c'" <-> ["--a", "b c"]: plain words, with single or double quotes for spaces.
 const splitArgs = (text) => [...(text ?? "").matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map((x) => x[1] ?? x[2] ?? x[3]);
 const joinArgs = (args) => (args ?? []).map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(" ");
+
+// What a new Watchdog is told. The engine adds its limits and the stop on every run.
+const WATCHDOG_BRIEF = `## Watchdog
+
+When a task on this board stops for the person, you unblock it. The work then goes on while the person is away.
+
+1. Before you answer, read the stop, the task's PLAN.md, the latest REVIEW.md, any ESCALATION file and the task's history.
+2. If the plan, the repository's AGENTS.md or the team's evidence answers the question, decide. Most escalations name a recommended option. If the evidence supports it, take it. If the plan or the rules point to another option, choose that one.
+3. With each decision, set a cap for the next review: the Reviewer checks only the scope of your decision. New findings outside it go to the PR body as known limitations or follow-ups.
+4. If the choice belongs to the person, ask. Examples: a merge, marking a PR ready, a change of scope, work for another team, infrastructure or credentials.
+5. If neither the plan nor the rules answer a design choice, ask too. Put your recommendation in the question.
+
+## Pull requests
+
+When a task is in Review with a pull request, the board wakes you again whenever its review, CI or mergeability changes. Say here what you may do: for example mark it ready and ask for a review, send review comments back to the Builder, or merge it once it is approved and CI is green. Without such a rule, ask the person.
+`;
 
 export class TeamsView extends View {
   init(_props, cx) {
@@ -245,12 +261,26 @@ export class TeamsView extends View {
       : [];
     const clean = { ...c, name: c.name.trim(), role: c.role.trim() || "Agent", model: (c.model ?? "").trim(), args: splitArgs(c.argsText ?? joinArgs(c.args)), argsText: undefined, capacity: capacityOf({ capacity: c.capacityText ?? c.capacity }), capacityText: undefined, handoffs: c.handoffs.filter((id) => id !== c.id && team(this.ctx()).some((m) => m.id === id)),
       fallbacks, fbProgram: undefined, fbModel: undefined, fbArgsText: undefined };
+    // The Watchdog works for the whole board: no hand-offs, one at a time, no fallback or secrets, Claude Code only.
+    // The Watchdog works for the whole board: no hand-offs or secrets; Claude Code or Codex, the other as its fallback.
+    const WD = ["claude", "codex"];
+    if (isWatchdog(c)) Object.assign(clean, { role: "Watchdog", program: WD.includes(clean.program) ? clean.program : "claude", handoffs: [], capacity: 1, secrets: [],
+      fallbacks: (clean.fallbacks ?? []).filter((f) => WD.includes(f.program) && f.program !== clean.program) });
     const list = team(this.ctx());
     this.op(cx, { op: "team-set-members", team: this.teamId, members: list.some((m) => m.id === c.id) ? list.map((m) => (m.id === c.id ? clean : m)) : [...list, clean] });
     this.current = { ...clean };
     this.dirty = false;
     this.error = "";
     cx.notify();
+  }
+
+  // The board's Watchdog: one per team, started by the engine when a task stops for the person.
+  addWatchdog(cx) {
+    const used = new Set(team(this.ctx()).map((m) => m.color));
+    const name = team(this.ctx()).some((m) => m.name.toLowerCase() === "wes") ? "Watchdog" : "Wes";
+    const m = { id: uid("m"), name, role: "Watchdog", program: "claude", model: "", color: PALETTE.find((c) => !used.has(c)) ?? PALETTE[0], brief: WATCHDOG_BRIEF, handoffs: [], capacity: 1, fallbacks: [], secrets: [] };
+    this.select(m, cx);
+    this.dirty = true;
   }
 
   add(cx) {
@@ -503,16 +533,25 @@ export class TeamsView extends View {
       .when(switchable > 0, (el) => el.child(v_flex().gap(6).p(10).mb(6).rounded(8).border_1().border_color(tm.ansi3 ?? tm.done).bg(tm.surface)
         .child(div().text_size(11.5).text_color(tm.foreground).child(`${switchable} ${switchable === 1 ? "member uses a model" : "members use models"} that ${switchable === 1 ? "retires" : "retire"} soon.`))
         .child(tiny("switch-all", "Switch to the replacements", (_e, cx) => this.switchAll(cx)))))
-      .child(v_flex().id("team-list").flex_1().min_h(0).gap(2).overflow_y_scrollbar().children(list.map(row))
-        .when(c && !list.some((m) => m.id === c.id), (el) => el.child(row(c))));
-    const others = c ? list.filter((m) => m.id !== c.id) : [];
+      .child(v_flex().id("team-list").flex_1().min_h(0).gap(2).overflow_y_scrollbar().children(list.filter((m) => !isWatchdog(m)).map(row))
+        .when(c && !isWatchdog(c) && !list.some((m) => m.id === c.id), (el) => el.child(row(c)))
+        .child(h_flex().items_center().pt(12).pb(4).child(div().flex_1().text_size(11).font_semibold().text_color(tm.dim).child("WATCHDOG"))
+          .when(!list.some(isWatchdog) && !(c && isWatchdog(c)), (el) => el.child(tiny("add-watchdog", "+ Add", (_e, cx) => this.addWatchdog(cx)))))
+        .children(list.filter(isWatchdog).map(row))
+        .when(c && isWatchdog(c) && !list.some((m) => m.id === c.id), (el) => el.child(row(c)))
+        .when(!list.some(isWatchdog) && !(c && isWatchdog(c)), (el) => el.child(div().px(10).text_size(10.5).text_color(tm.dim).child("Unblocks tasks that stop for you, while you are away."))));
+    const others = c ? list.filter((m) => m.id !== c.id && !isWatchdog(m)) : [];
+    const wd = Boolean(c && isWatchdog(c));
     const form = !c
       ? div().flex_1().p(20).text_size(12.5).text_color(tm.dim).child("Pick a member, or add one.")
       : v_flex().flex_1().h_full().min_w(0).pl(16)
           .child(v_flex().id("team-form").flex_1().min_h(0).overflow_y_scrollbar().pr(10)
             .child(h_flex().gap(10)
               .child(v_flex().flex_1().child(label("Name")).child(field(this.states.name, this.focusedField === "name")))
-              .child(v_flex().flex_1().child(label("Role")).child(field(this.states.role, this.focusedField === "role"))))
+              .child(v_flex().flex_1().child(label("Role")).child(wd
+                ? div().py(6).text_size(12.5).text_color(tm.muted).child("Watchdog")
+                : field(this.states.role, this.focusedField === "role"))))
+            .when(wd, (el) => el.child(div().pt(6).text_size(11.5).text_color(tm.dim).child("One session per board, in the background: it watches the board and unblocks it for you. Click it on the board to see it.")))
             .child(h_flex().pt(10).gap(10).items_center()
               .child(div().text_size(11).text_color(tm.dim).child("Color"))
               .child(h_flex().gap(6).children(PALETTE.map((name) => div().id(`cl-${name}`).w(18).h(18).rounded_full().bg(colorOf(tm, name)).cursor_pointer()
@@ -520,21 +559,22 @@ export class TeamsView extends View {
                 .on_click((_e, cx) => { this.current.color = name; this.dirty = true; cx.notify(); })))))
             .child(section(`Runs on ${where}`))
             .child(div().pb(5).text_size(11).text_color(tm.dim).child("Program"))
-            .child(progItems.length ? chips("pg", progItems, c.program, (id, cx) => { if (id !== c.program) { const saved = list.find((m) => m.id === c.id); this.current.model = saved?.program === id ? saved.model ?? "" : ""; } this.current.program = id; this.dirty = true; this.fetchCatalogs(cx, [id]); cx.notify(); }) : div().text_size(12).text_color(tm.dim).child(`Looking for installed agents on ${where}…`))
-            .child(div().pt(4).text_size(10.5).text_color(tm.dim).child(programsReady(this.machine) ? `Agents installed on ${where}. Install another one there and reopen Teams to see it.` : `Checking which agents are installed on ${where}…`))
+            .when(wd, (el) => el.child(chips("pgw", progItems.filter((p) => ["claude", "codex"].includes(p.id)), c.program, (id, cx) => { if (id !== c.program) { const saved = list.find((m) => m.id === c.id); this.current.model = saved?.program === id ? saved.model ?? "" : ""; } this.current.program = id; this.dirty = true; this.fetchCatalogs(cx, [id]); cx.notify(); })))
+            .when(!wd, (el) => el.child(progItems.length ? chips("pg", progItems, c.program, (id, cx) => { if (id !== c.program) { const saved = list.find((m) => m.id === c.id); this.current.model = saved?.program === id ? saved.model ?? "" : ""; } this.current.program = id; this.dirty = true; this.fetchCatalogs(cx, [id]); cx.notify(); }) : div().text_size(12).text_color(tm.dim).child(`Looking for installed agents on ${where}…`)))
+            .when(!wd, (el) => el.child(div().pt(4).text_size(10.5).text_color(tm.dim).child(programsReady(this.machine) ? `Agents installed on ${where}. Install another one there and reopen Teams to see it.` : `Checking which agents are installed on ${where}…`)))
             .child(label("Model"))
             .child(this.modelPicker("model", c.program))
             .child(this.modelNotice("model", c.program))
             .child(label("Extra arguments"))
             .child(field(this.states.args, this.focusedField === "argsText"))
             .child(div().pt(4).text_size(10.5).text_color(tm.dim).child("Added after the model on every start."))
-            .child(h_flex().pt(14).gap(20).items_center()
+            .when(!wd, (el) => el.child(h_flex().pt(14).gap(20).items_center()
               .child(v_flex().min_w(0).gap(2)
                 .child(div().text_size(12).font_medium().text_color(tm.foreground).child("Tasks at once"))
                 .child(div().text_size(10.5).text_color(tm.dim).child("With worktrees, each task has its own checkout.")))
-              .child(this.capacityStepper()))
+              .child(this.capacityStepper())))
             .child(this.fallbackForm(c, known, tm))
-            .child(section("Hand-offs"))
+            .when(!wd, (el) => el.child(section("Hand-offs"))
             .child(div().pb(6).text_size(11).text_color(tm.dim).child(`Who ${c.name.trim() || "this member"} may pass a task to when done.`))
             .child(others.length
               ? chips("ho", others.map((m) => ({ id: m.id, label: `${m.name} · ${m.role}`, color: m.color })), c.handoffs, (id, cx) => {
@@ -544,10 +584,10 @@ export class TeamsView extends View {
                 }, { multi: true })
               : div().text_size(12).text_color(tm.dim).child("Nobody else on the team yet."))
             .child(section("Secrets"))
-            .child(this.secretsForm(tm))
+            .child(this.secretsForm(tm)))
             .child(section("Brief"))
             .child(this.states.brief.render(cx, { focused: this.focusedField === "brief" }))
-            .child(div().pt(5).pb(8).text_size(10.5).text_color(tm.dim).child(!(c.brief ?? "").trim()
+            .child(div().pt(5).pb(8).text_size(10.5).text_color(tm.dim).child(wd ? "How it should decide, what it may do with pull requests (merge, reviewers, tests), and when it should ask you. The board adds the event and the task on every run." : !(c.brief ?? "").trim()
               ? "What this member does, how, and when to hand off. Markdown; the preview shows it rendered."
               : "cmd-b, cmd-i, cmd-e, cmd-k format the selection. The agent reads it at the top of brief.md, so use ## or deeper.")))
           .when(Boolean(this.error), (el) => el.child(div().pt(8).text_size(12).text_color(tm.blocked).child(this.error)))
