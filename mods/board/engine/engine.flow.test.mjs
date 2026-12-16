@@ -636,6 +636,35 @@ test("watch-ask and the core's turn count: the asking turn ending is no answer; 
   } finally { s.cleanup(); }
 });
 
+test("watch-ask: the question clears when its task goes on without the watchdog", () => {
+  const s = watched();
+  try {
+    s.pass();
+    const wt = sessionOf(s)[0].address;
+    const board = JSON.parse(fs.readFileSync(path.join(s.home, "boards.json"), "utf8"))[0].id;
+    const asking = () => JSON.parse(fs.readFileSync(path.join(s.home, "state.json"), "utf8")).watchers[board].asking;
+    // Bo asks; Wes passes it on to the person and waits.
+    const { id, run } = blockedForBo(s);
+    s.setStatus(wt, "working");
+    s.ask({ op: "watch-ask", board, id, question: "Route it to Ana?" });
+    assert.equal(asking().run, run.id);
+    s.setStatus(wt, "done"); s.pass(); s.pass();
+    assert.ok(asking(), "it cleared before anything happened");
+    // The person answers Bo in his terminal instead: Bo works again.
+    s.setStatus(run.terminal, "working"); s.pass();
+    assert.equal(asking(), null);
+    assert.doesNotMatch(s.task(id).attention ?? "", /Wes \(Watchdog\) asks you/);
+    // Again, and this time someone else is assigned: a new run starts after the question.
+    const b2 = blockedForBo(s, "Second task");
+    s.ask({ op: "watch-ask", board, id: b2.id, question: "Who takes it?" });
+    s.pass();
+    assert.ok(asking());
+    s.ask({ op: "assign", id: b2.id, assignee: "Ana" });
+    s.pass();
+    assert.equal(asking(), null);
+  } finally { s.cleanup(); }
+});
+
 test("watch-ask: the board rings, marks the card, and clears it once the person answers in the session", () => {
   const s = watched();
   try {

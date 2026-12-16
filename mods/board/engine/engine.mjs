@@ -2296,11 +2296,18 @@ async function watchPass() {
       const turn = ww.terminal ? term(ww.terminal)?.turn : null;
       const num = (x) => typeof x === "number";
       const answered = num(turn) && ((num(a0.idleTurn) && turn > a0.idleTurn) || (num(a0.turn) && turn >= a0.turn + 2));
-      if (!answered && (st === "idle" || st === "done")) {
+      // Its task went on without it: the person answered elsewhere (the member's terminal, a move on the board).
+      // A run started after it asked, the run it asked about got its answer or ended, or the task left work.
+      const at = a0.task ? task(a0.task) : null;
+      const asked = at && a0.run ? at.runs?.find((r) => r.id === a0.run) : null;
+      const movedOn = Boolean(a0.task) && (!at || at.column === "review" || at.column === "done"
+        || (at.runs ?? []).some((r) => (r.started ?? 0) > a0.at)
+        || Boolean(asked && (asked.ended || asked.blockAnswered)));
+      if (!answered && !movedOn && (st === "idle" || st === "done")) {
         if (!a0.seenIdle) { a0.seenIdle = true; dirty = true; }
         if (num(turn) && !num(a0.idleTurn)) { a0.idleTurn = turn; dirty = true; }
       }
-      else if (answered || (st === "working" && a0.seenIdle) || !ww.terminal) {
+      else if (answered || movedOn || (st === "working" && a0.seenIdle) || !ww.terminal) {
         const a = ww.asking;
         ww.asking = null;
         if (a.task && task(a.task)?.attention === a.card) updateTask(a.task, { attention: null });
@@ -2959,7 +2966,8 @@ const OPS = {
     const w = (watchers[b.id] ??= { queue: [], sent: [], spans: [], stopped: null });
     const card = t ? `${watchName(wd)} asks you: ${question}` : null;
     const turn = w.terminal ? term(w.terminal)?.turn : null;
-    w.asking = { question, at: Date.now(), task: t?.id ?? null, card, seenIdle: false, turn: typeof turn === "number" ? turn : null };
+    const ar = t ? activeRun(t) : null;
+    w.asking = { question, at: Date.now(), task: t?.id ?? null, run: ar?.blocked && !ar.blockAnswered ? ar.id : null, card, seenIdle: false, turn: typeof turn === "number" ? turn : null };
     if (t) updateTask(t.id, (cur) => ({ ...cur, attention: card, updated: Date.now() }));
     event("warning", `${wd?.name ?? "The watchdog"} needs you`, `${path.basename(b.folder)}: ${question}`, { terminal: w.terminal ?? null, sound: "blocked" });
     dirty = true;
