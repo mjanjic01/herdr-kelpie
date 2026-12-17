@@ -41,7 +41,7 @@ test("a task waiting now in In progress counts to now", () => {
 test("stalls last until the run ends; failures and setup problems are instants", () => {
   const t = { id: "k5", column: "review", runs: [run("r1", "tester", 0, 30, null)], history: [
     { at: T + 2 * M, member: "tester", text: "Secret TOKEN could not be read: The login Keychain is locked (Unable to obtain authorization)" },
-    { at: T + 10 * M, member: "tester", text: "Tess stopped without writing a result. Peek at what it said, then answer it or Nudge." },
+    { at: T + 10 * M, member: "tester", text: "Tess stopped without writing a result. Peek at what it said, then answer it." },
     { at: T + 30 * M, member: "tester", text: "Tess ended without a result" },
   ] };
   const list = incidentsOf(t, T, T + 60 * M);

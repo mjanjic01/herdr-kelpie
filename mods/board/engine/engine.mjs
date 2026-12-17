@@ -1814,9 +1814,9 @@ async function switches() {
 const WAITS = (who) => `${who} is waiting for you in its terminal (a question or a permission). Peek to answer.`;
 const STOPPED_HEAD = (who) => `${who} hit the usage limit and stopped.`;
 // What the person can do depends on the program: Claude Code continues by
-// itself once re-armed; Codex needs a nudge after the reset.
+// itself once re-armed; Codex needs a message after the reset.
 const STOPPED = (who, until, prog = "claude") => prog === "codex"
-  ? `${STOPPED_HEAD(who)} Codex continues after the reset${until ? ` (${until})` : ""} once you Nudge it. Give ${who} a fallback program in Teams to move on without waiting.`
+  ? `${STOPPED_HEAD(who)} Codex continues after the reset${until ? ` (${until})` : ""} once you answer it in the task (for example, "continue"). Give ${who} a fallback program in Teams to move on without waiting.`
   : `${STOPPED_HEAD(who)} Peek, then run /rate-limit-options so it continues by itself${until ? ` at ${until}` : ""}.`;
 // A question the agent asked with a "blocked" result, answered in its terminal
 // (Peek) instead of through the board: once the agent has stopped after asking
@@ -1853,7 +1853,7 @@ function alert() {
     }
     const akey = stopped ? "stopped" : st;
     if (r.background && !inPane(r) && st && akey !== r.alerted) {
-      if (akey === "stopped") event("warning", `${who} stopped at the usage limit`, runProgram(r, member(r.member, t)) === "codex" ? `${t.title}: Nudge it after the reset` : `${t.title}: peek, then run /rate-limit-options`, { terminal: r.terminal, sound: "blocked" });
+      if (akey === "stopped") event("warning", `${who} stopped at the usage limit`, runProgram(r, member(r.member, t)) === "codex" ? `${t.title}: answer it after the reset` : `${t.title}: peek, then run /rate-limit-options`, { terminal: r.terminal, sound: "blocked" });
       else if (akey === "blocked") event("warning", `${who} needs you`, t.title, { terminal: r.terminal, sound: "blocked" });
       else if (akey === "limited") event("info", `${who} hit the usage limit`, `${t.title}: continues at ${r.limit?.until ?? "the reset"}`, { terminal: r.terminal });
       next = { ...next, runs: next.runs.map((x) => (x.id === r.id ? { ...x, alerted: akey } : x)) };
@@ -2008,12 +2008,12 @@ async function stalls() {
       const text = await screenOf(r);
       const v = text == null ? null : screenVerdict(screens.get(r.id), text, now, r.started);
       if (v) screens.set(r.id, v.seen);
-      if (v?.verdict === "quiet") stall = `${who} shows no status and its screen has not changed for ${QUIET_SCREEN / 60000} minutes. Peek at it, then answer it or Nudge.`;
-      else if (v?.verdict !== "working") stall = `${who} has not started: it may be waiting on a question in its terminal. Peek, answer it, then Nudge.`;
+      if (v?.verdict === "quiet") stall = `${who} shows no status and its screen has not changed for ${QUIET_SCREEN / 60000} minutes. Peek at it, then answer it.`;
+      else if (v?.verdict !== "working") stall = `${who} has not started: it may be waiting on a question in its terminal. Peek, then answer it.`;
     } else screens.delete(r.id);
     const stopped = st === "done" || st === "idle";
     let since = stopped ? (r.stoppedAt ?? now) : null;
-    if (stopped && now - since > QUIET_STOP) stall = `${who} stopped without writing a result. Peek at what it said, then answer it or Nudge.`;
+    if (stopped && now - since > QUIET_STOP) stall = `${who} stopped without writing a result. Peek at what it said, then answer it.`;
     // Its own command still runs: it waits for that, not for the person.
     if (stall && busyBelow(term(r.terminal)?.pid, await procRows())) { stall = null; if (stopped) since = now; }
     const patch = {};
@@ -2843,15 +2843,6 @@ const OPS = {
   async stop(req) {
     const t = own(req.id);
     endRun(t.id, req.run ?? activeRun(t)?.id, req.how ?? "stopped");
-    return { id: t.id };
-  },
-  async nudge(req) {
-    const t = own(req.id);
-    const r = activeRun(t);
-    const m = member(r?.member, t);
-    if (!r || !m) throw new Error("Nobody is on it.");
-    const s = await run(HC, ["send", r.terminal, kickoff(m, taskDir(t), resultFile(t, r))]);
-    if (s.code !== 0) throw new Error((s.stderr || "hc send failed").trim());
     return { id: t.id };
   },
   async reply(req) {

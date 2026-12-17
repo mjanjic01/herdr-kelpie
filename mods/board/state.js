@@ -293,7 +293,6 @@ const START_WAIT = 180000;
 export const launch = (t, memberId) => request(t.machine ?? null, { op: "start", id: t.id, ...(memberId ? { member: memberId } : {}) }, { wait: START_WAIT });
 export const restart = (t, memberId) => request(t.machine ?? null, { op: "start", id: t.id, restart: true, ...(memberId ? { member: memberId } : {}) }, { wait: START_WAIT });
 export const endRun = (taskId, runId, how) => request(taskMachine(taskId), { op: "stop", id: taskId, run: runId, how });
-export const nudge = (t) => request(t.machine ?? null, { op: "nudge", id: t.id });
 export const reply = (t, text) => request(t.machine ?? null, { op: "reply", id: t.id, text });
 export const removeWorktree = (t) => request(t.machine ?? null, { op: "remove-worktree", id: t.id });
 

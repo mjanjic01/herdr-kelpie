@@ -3,7 +3,7 @@
 import { View, div, svg, PathBuilder, Background } from "gpui-kit";
 import { v_flex, h_flex, InputState, TextView, ScrollHandle, Popover } from "gpui-base";
 import { theme, spaces, props, closeOverlay, openOverlay, run, exec, settings, notify, window } from "herdr";
-import { boardMates, depsOpen, DEP_DONE, depLoops, MOD, unblockInTab, COLUMNS, tasks, task, team, teamWorkers, member, column, activeRun, liveStatus, runStatus, runLimit, updateTask, newTask, removeTask, removeTaskDir, where, launch, restart, endRun, tidy, goTo, paneOf, isLive, leftOver, nudge, reply, place, taskDir, knownNow, programs, ago, uid, attachments, copyIn, attach, detach, filesDir, pickFiles, openFile, removeWorktree, ctxOfTask, boardOfSpace, fileOf, homeNow, attachmentSrc, busyOn } from "./state.js";
+import { boardMates, depsOpen, DEP_DONE, depLoops, MOD, unblockInTab, COLUMNS, tasks, task, team, teamWorkers, member, column, activeRun, liveStatus, runStatus, runLimit, updateTask, newTask, removeTask, removeTaskDir, where, launch, restart, endRun, tidy, goTo, paneOf, isLive, leftOver, reply, place, taskDir, knownNow, programs, ago, uid, attachments, copyIn, attach, detach, filesDir, pickFiles, openFile, removeWorktree, ctxOfTask, boardOfSpace, fileOf, homeNow, attachmentSrc, busyOn } from "./state.js";
 import { button, tiny, label, field, fileChip, memberChip, programIcon, statusGlyph, STATUS_WORDS, section, chips, titleRow, closeButton, colorOf, dot } from "./ui.js";
 import { MarkdownEditor } from "./mdeditor.js";
 import { TextBlocks } from "./textblock.js";
@@ -770,7 +770,7 @@ export class TaskView extends View {
     const blockedNow = status === "blocked" || (active && t.attention);
     const canStart = Boolean(m) && !active && !depsOpen(t).length;
     const needsYou = Boolean(t.attention) || status === "blocked";
-    // Joined buttons: the running agent's (Restart, Nudge) and the task's (Assign, column, Edit).
+    // Joined buttons: the running agent's (Restart) and the task's (Assign, column, Edit).
     // A menu's caret: the same icon size open (up) and closed (down).
     const caret = (open) => svg(`mods/${MOD}/${open ? "chevron-up" : "chevron-down"}.svg`).size(12).flex_none().text_color(tm.muted);
     const seg = (id, text, action, opts = {}) => div().id(id).h(28).px(11).flex().items_center().gap(5).text_size(12).font_medium()
@@ -822,7 +822,6 @@ export class TaskView extends View {
       .when(canStart, (el) => el.child(button("start", `▶ Start ${m.name}`, (_e, cx) => this.run(cx, () => launch(task(t.id))), { primary: true, disabled: this.busy })))
       .when(Boolean(active), (el) => el.child(group([
         seg("restart", "↻ Restart", (_e, cx) => this.run(cx, () => restart(task(t.id))), { disabled: this.busy }),
-        seg("nudge", "Nudge", (_e, cx) => this.run(cx, () => nudge(task(t.id))), { disabled: this.busy }),
       ])))
       .child(group([
         seg("assign", "Assign", (_e, cx) => { this.pick = this.pick === "assign" ? null : "assign"; cx.notify(); }, { on: this.pick === "assign", caret: this.pick === "assign" }),
