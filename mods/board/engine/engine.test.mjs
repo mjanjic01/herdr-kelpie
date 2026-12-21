@@ -687,3 +687,15 @@ test("a run with no status: its screen says whether it works", () => {
   w = screenVerdict(w.seen, "❯ ", at + Q + 1, start, Q);
   assert.equal(w.verdict, "quiet");
 });
+
+import { pluginSkillLinks } from "./engine.mjs";
+test("plugin skills a brief names link to the user-scope install", () => {
+  const installed = { plugins: {
+    "p-dev@productive": [{ scope: "project", installPath: "/c/p-dev/1.4.4", projectPath: "/x" }, { scope: "user", installPath: "/c/p-dev/1.5.1" }],
+    "p-plain@productive": [{ scope: "user", installPath: "/c/p-plain/1.0.0" }],
+  } };
+  const has = new Set(["/c/p-dev/1.5.1/skills/grill-me/SKILL.md", "/c/p-dev/1.4.4/skills/old/SKILL.md"]);
+  const briefs = ["- `grill-me` (`p-dev:grill-me`). Use it.", "Run /p-plain:build then email:password", "p-dev:old is only in a project install", null];
+  assert.deepEqual(pluginSkillLinks(briefs, installed, (f) => has.has(f)), { "p-dev-grill-me": "/c/p-dev/1.5.1/skills/grill-me" });
+  assert.deepEqual(pluginSkillLinks(briefs, null, () => true), {});
+});

@@ -1162,6 +1162,58 @@ export function codexDefaults(m, base = []) {
   if (/(^|\s)(-s|--sandbox|-a|--ask-for-approval|--full-auto|--dangerously-bypass-approvals-and-sandbox)(\s|=|$)/.test(own)) return [];
   return ["--sandbox", "workspace-write", "--ask-for-approval", "never", "-c", "sandbox_workspace_write.network_access=true"];
 }
+// Claude Code plugin skills that a brief names (`p-dev:grill-me`), for the
+// other agents: Codex has no Claude plugins, so it searched the plugin cache by
+// hand and read whichever version it found first. The board links each named
+// skill into ~/.agents/skills as <plugin>-<skill>, pointing at the version
+// Claude uses now (the user-scope install), and moves the link when the plugin
+// updates. Codex follows the link and lists the skill as "<plugin>:<skill>",
+// the name the brief uses; the skill's own files stay beside it.
+const CLAUDE_DIR = () => process.env.CLAUDE_CONFIG_DIR ?? path.join(os.homedir(), ".claude");
+const AGENT_SKILLS = () => path.join(os.homedir(), ".agents", "skills");
+// "<plugin>-<skill>" -> skill folder, for each plugin skill a brief names that
+// the active install has. installed: installed_plugins.json, parsed.
+export function pluginSkillLinks(briefs, installed, exists = (f) => fs.existsSync(f)) {
+  const active = {};
+  for (const [key, list] of Object.entries(installed?.plugins ?? {})) {
+    const user = (Array.isArray(list) ? list : []).find((x) => x?.scope === "user" && x.installPath);
+    if (user) active[key.split("@")[0]] = user.installPath;
+  }
+  const out = {};
+  for (const b of briefs) for (const m of String(b ?? "").matchAll(/(?<![\w.@:-])([a-z0-9][a-z0-9-]*):([a-z0-9][a-z0-9-]*)(?![\w:@-])/g)) {
+    const [, plugin, skill] = m;
+    const dir = active[plugin] ? path.join(active[plugin], "skills", skill) : null;
+    if (dir && exists(path.join(dir, "SKILL.md"))) out[`${plugin}-${skill}`] = dir;
+  }
+  return out;
+}
+let skillsAt = 0;
+function linkPluginSkills() {
+  if (DRY || Date.now() - skillsAt < 60000) return;
+  skillsAt = Date.now();
+  const cache = path.join(CLAUDE_DIR(), "plugins", "cache") + path.sep;
+  let installed = null;
+  try { installed = JSON.parse(fs.readFileSync(path.join(CLAUDE_DIR(), "plugins", "installed_plugins.json"), "utf8")); } catch {}
+  const want = pluginSkillLinks(teams.flatMap((t) => (t.members ?? []).map((m) => m.brief)), installed);
+  const dir = AGENT_SKILLS();
+  try { fs.mkdirSync(dir, { recursive: true }); } catch { return; }
+  // The board's own links point into Claude's plugin cache; nothing else there is touched.
+  for (const name of fs.readdirSync(dir)) {
+    const at = path.join(dir, name);
+    let to = null;
+    try { if (fs.lstatSync(at).isSymbolicLink()) to = fs.readlinkSync(at); } catch {}
+    if (!to || !path.resolve(dir, to).startsWith(cache)) continue;
+    if (want[name] === to) { delete want[name]; continue; }
+    // A plugin update moved it, or no brief names it now: it goes (and comes back below if wanted).
+    try { fs.unlinkSync(at); log(`skill link ${name} removed`); } catch {}
+  }
+  for (const [name, to] of Object.entries(want)) {
+    const at = path.join(dir, name);
+    try { fs.lstatSync(at); continue; } catch {} // something of someone else's has the name
+    try { fs.symlinkSync(to, at); log(`skill link ${name} -> ${to}`); } catch (e) { log(`skill link ${name}: ${e.message}`); }
+  }
+}
+
 // Claude Code (2.1.326 and later) asks before it uses an --add-dir folder that
 // it does not trust, and the run waits on that prompt with nobody to answer it.
 // The board made the task folders itself, so it trusts their parent once: a
@@ -3455,6 +3507,7 @@ async function pass() {
       await pickUp();
       pullRequests().then(() => { if (dirty) save(); }).catch((e) => log("prs:", e?.message ?? String(e)));
       closeIdle();
+      try { linkPluginSkills(); } catch (e) { log("skills:", e?.message ?? String(e)); }
       observe();
       try { contexts(); } catch (e) { log("contexts:", e?.message ?? String(e)); }
       save();
