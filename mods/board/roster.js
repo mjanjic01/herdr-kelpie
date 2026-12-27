@@ -8,7 +8,7 @@
 import { View, div, PathBuilder, Background } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { theme, openOverlay } from "herdr";
-import { isWatchdog, MOD, PALETTE, served, stateOf, tasks, activeRun, runStatus, member, ctxOfTask, boardById, capacityOf } from "./state.js";
+import { isWatchdog, MOD, PALETTE, served, stateOf, tasks, activeRun, runStatus, member, ctxOfTask, boardById, capacityOf, statesGen } from "./state.js";
 import { statusGlyph, section, titleRow, dot, colorOf, chips } from "./ui.js";
 import { span } from "./timeline.js";
 import { incidentsOf, totals, KINDS, INSTANT, youSpans, limitSpans } from "./incidents.js";
@@ -27,14 +27,22 @@ const PADY = 6;      // above and below a member's lanes
 // A task's color: the same on every redraw, spread over the palette.
 const colorKey = (key) => { let h = 0; for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) >>> 0; return PALETTE[h % PALETTE.length]; };
 const INC_SHOWN = 12; // incidents listed before "Show all"
+// The app stops a render after 50 ms ("interrupted"), and a hover redraws the
+// whole tab. So a redraw only shows incidents already read; a timer, which has a
+// time limit of its own, reads the missing ones, INC_BATCH ms at a time.
+const INC_BATCH = 15;
+const DONE_AFTER = 10 * 60000; // ms after its end, a run no longer changes: its bar's texts are kept
+const INC_KEEP = 25000; // ms: an open incident's length is this old at most
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 const since = (ms) => (ms ? span(Math.max(0, Date.now() - ms)) : "");
 const base = (p) => (p ? p.split("/").filter(Boolean).pop() : null);
-const hhmm = (ms) => new Date(ms).toTimeString().slice(0, 5);
+const two = (n) => (n < 10 ? `0${n}` : `${n}`);
+const hhmm = (ms) => { const d = new Date(ms); return `${two(d.getHours())}:${two(d.getMinutes())}`; };
 const stamp = (ms) => {
   const d = new Date(ms);
-  return new Date().toDateString() === d.toDateString() ? hhmm(ms) : `${DAYS[d.getDay()]} ${hhmm(ms)}`;
+  const n = new Date();
+  return n.getDate() === d.getDate() && n.getMonth() === d.getMonth() && n.getFullYear() === d.getFullYear() ? hhmm(ms) : `${DAYS[d.getDay()]} ${hhmm(ms)}`;
 };
 const shade = (c, a) => (/^#[0-9a-f]{6}$/i.test(c ?? "") ? `${c}${a}` : c);
 const RECT = () => PathBuilder.fill().move_to("0%", "0%").line_to("100%", "0%").line_to("100%", "100%").line_to("0%", "100%").close().build();
@@ -54,13 +62,14 @@ export function rosterOf(machines, stateOfM, allTasks, memberOf, from, now = Dat
       if (!boards?.length) continue;
       const mine = allTasks.filter((t) => (t.machine ?? null) === machine && boards.includes(t.board));
       if (!mine.length) continue; // a board with no tasks yet: nothing to show for its team
+      const lives = mine.map((t) => activeRun(t)); // once per task, not once per member
       const members = team.members.filter((m) => !isWatchdog(m)).map((m) => {
         const bars = [];
         const queue = [];
         let running = 0;
         let last = 0;
-        for (const t of mine) {
-          const live = activeRun(t);
+        for (const [i, t] of mine.entries()) {
+          const live = lives[i];
           if (live?.member === m.id) running++;
           else if (!live && t.column === "doing" && memberOf(t)?.id === m.id) queue.push(t);
           for (const r of t.runs ?? []) {
@@ -134,6 +143,10 @@ export class RosterView extends View {
     this.allInc = false; // the log shows every incident, not the first INC_SHOWN
     // The engines' changes redraw the chart; this moves "now" between them.
     cx.timer.every(30000, (cx) => cx.notify());
+    this.done = new Map(); // "<machine>|<task id>|<run id>" -> a finished run's { title, day, you, limit, tip }
+    this.incs = new Map(); // "<machine>|<task id>" -> { gen, win, at, list }
+    this.incWant = [];     // tasks the last redraw had no up-to-date incidents for
+    cx.timer.every(100, (cx) => { if (this.incWant.length && this.readIncidents()) cx.notify(); });
     cx.timer.every(2000, () => namePanes("Team", "All boards · Team"));
   }
 
@@ -167,6 +180,34 @@ export class RosterView extends View {
         .child(`${x.queue.length} waiting, oldest ${since(x.queue[0].updated)}`)));
   }
 
+  // What a bar says and its waits: { you, limit, tip }. A finished run's are kept.
+  barInfo(group, b, key) {
+    const t = b.task;
+    const id = `${key}|${b.run.id}`;
+    const day = new Date().getDate(); // the tooltip's times name the day once it is not today
+    const kept = this.done.get(id);
+    if (kept && kept.title === t.title && kept.day === day) return kept;
+    const you = youSpans(b.run, t.history);
+    const limit = limitSpans(b.run);
+    const packs = (b.run.context?.compactions ?? []).filter((c) => c.at).length;
+    const res = b.run.result;
+    const to = res?.to ? member(res.to, ctxOfTask(t))?.name ?? res.to : null;
+    const tip = [
+      t.title || "Untitled",
+      base(boardById(group.machine, t.board)?.folder) ?? "board",
+      `${stamp(b.run.started)} to ${b.going ? "now" : stamp(b.run.ended ?? b.end)}`,
+      span((b.run.ended ?? Date.now()) - b.run.started),
+      res?.action ? (to ? `${res.action} to ${to}` : res.action) : null,
+      you.length ? "waited for you" : null,
+      packs ? `context compacted ${packs}×` : null,
+      b.run.context?.peak ? `context peak ${Math.round(b.run.context.peak / 1000)}k${b.run.context.window ? ` of ${Math.round(b.run.context.window / 1000)}k` : ""}` : null,
+      limit.length ? "at a usage limit" : null,
+    ].filter(Boolean).join(" · ");
+    const info = { title: t.title, day, you, limit, tip };
+    if (b.run.ended && Date.now() - b.run.ended > DONE_AFTER) this.done.set(id, info);
+    return info;
+  }
+
   // One member's row of bars across the window.
   track(group, x, W, from, h) {
     const tm = theme();
@@ -186,40 +227,30 @@ export class RosterView extends View {
       const blocked = b.going && (Boolean(t.attention) || runStatus(b.run) === "blocked");
       const at = (v) => Math.min(w, Math.max(0, px(v) - x0));
       const spans = (list) => list.map(([a, z]) => ({ l: at(Math.max(a, from)), r: at(z ?? b.end) })).filter((s) => s.r - s.l > 1);
-      const waits = spans(youSpans(b.run, t.history));
-      const limits = spans(limitSpans(b.run));
+      const { you, limit, tip } = this.barInfo(group, b, key);
+      const waits = spans(you);
+      const limits = spans(limit);
       // Where the agent's context was compacted: a tick on the bar.
       const packs = (b.run.context?.compactions ?? []).filter((c) => c.at && c.at >= b.start && c.at <= b.end).map((c) => at(c.at));
       const label = w > 70 ? t.title || "Untitled" : "";
-      const res = b.run.result;
-      const to = res?.to ? member(res.to, ctxOfTask(t))?.name ?? res.to : null;
-      const tip = [
-        t.title || "Untitled",
-        base(boardById(group.machine, t.board)?.folder) ?? "board",
-        `${stamp(b.run.started)} to ${b.going ? "now" : stamp(b.run.ended ?? b.end)}`,
-        span((b.run.ended ?? Date.now()) - b.run.started),
-        res?.action ? (to ? `${res.action} to ${to}` : res.action) : null,
-        waits.length ? "waited for you" : null,
-        packs.length ? `context compacted ${packs.length}×` : null,
-        b.run.context?.peak ? `context peak ${Math.round(b.run.context.peak / 1000)}k${b.run.context.window ? ` of ${Math.round(b.run.context.window / 1000)}k` : ""}` : null,
-        limits.length ? "at a usage limit" : null,
-      ].filter(Boolean).join(" · ");
-      return div().id(`rb-${key}-${b.run.id}`).absolute().left(x0).top(PADY + b.lane * LANE).w(w).h(BAR).rounded(4).overflow_hidden().cursor_pointer()
+      // Most bars are short and plain: parts they do not have are not built (it adds up over a week's runs).
+      const bar = div().id(`rb-${key}-${b.run.id}`).absolute().left(x0).top(PADY + b.lane * LANE).w(w).h(BAR).rounded(4).overflow_hidden().cursor_pointer()
         .bg(tm.background).border_1().border_color(blocked ? tm.blocked : lit ? tm.foreground : color)
-        .when(Boolean(dim), (el) => el.opacity(0.3))
         .tooltip(tip)
         .on_hover((over, cx) => {
           if (over) this.hover = key; else if (this.hover === key) this.hover = null;
           cx.notify();
         })
         .on_click(() => this.openTask(t.id))
-        .child(div().absolute().top(0).left(0).size_full().bg(shade(color, lit ? "cc" : "88")))
-        .children(waits.map((s, i) => div().id(`rbw-${key}-${b.run.id}-${i}`).absolute().top(0).left(s.l).w(s.r - s.l).h_full().child(hatch(shade(tm.blocked, "77")))))
-        .children(limits.map((s, i) => div().id(`rbl-${key}-${b.run.id}-${i}`).absolute().top(0).left(s.l).w(s.r - s.l).h_full().child(hatch(shade(tm.muted, "66")))))
-        .children(packs.map((x, i) => div().id(`rbc-${key}-${b.run.id}-${i}`).absolute().top(0).left(Math.max(0, x - 1)).w(2).h_full().bg(colorOf(tm, KINDS.compact.color))))
-        .when(b.going, (el) => el.child(div().absolute().right(0).top(0).w(3).h_full().bg(color).loop("opacity", { from: 0.2, to: 1, period: 1400 })))
-        .when(Boolean(label), (el) => el.child(div().absolute().left(5).right(5).top(0).h_full().flex().items_center()
-          .child(div().min_w(0).truncate().text_size(10).text_color(tm.foreground).child(label))));
+        .child(div().absolute().top(0).left(0).size_full().bg(shade(color, lit ? "cc" : "88")));
+      if (dim) bar.opacity(0.3);
+      if (waits.length) bar.children(waits.map((s, i) => div().id(`rbw-${key}-${b.run.id}-${i}`).absolute().top(0).left(s.l).w(s.r - s.l).h_full().child(hatch(shade(tm.blocked, "77")))));
+      if (limits.length) bar.children(limits.map((s, i) => div().id(`rbl-${key}-${b.run.id}-${i}`).absolute().top(0).left(s.l).w(s.r - s.l).h_full().child(hatch(shade(tm.muted, "66")))));
+      if (packs.length) bar.children(packs.map((x, i) => div().id(`rbc-${key}-${b.run.id}-${i}`).absolute().top(0).left(Math.max(0, x - 1)).w(2).h_full().bg(colorOf(tm, KINDS.compact.color))));
+      if (b.going) bar.child(div().absolute().right(0).top(0).w(3).h_full().bg(color).loop("opacity", { from: 0.2, to: 1, period: 1400 }));
+      if (label) bar.child(div().absolute().left(5).right(5).top(0).h_full().flex().items_center()
+        .child(div().min_w(0).truncate().text_size(10).text_color(tm.foreground).child(label)));
+      return bar;
     });
     // A line between the names and the chart: a bar at the window's start is not read as part of the name.
     // The incident under the pointer, as a band over its time on this member's row.
@@ -271,12 +302,30 @@ export class RosterView extends View {
       .children(grid).children(bars);
   }
 
+  // One task's incidents as last read for this window; null before the first read.
+  incidentsFor(t) {
+    const kept = this.incs.get(`${t.machine ?? ""}|${t.id}`);
+    const mine = kept?.win === this.window.id ? kept : null;
+    if (!mine || mine.gen !== statesGen() || Date.now() - mine.at >= INC_KEEP) this.incWant.push(t);
+    return mine?.list ?? null;
+  }
+  // Reads what the last redraw missed; true when all of it is read.
+  readIncidents() {
+    const now = Date.now();
+    while (this.incWant.length && Date.now() - now < INC_BATCH) {
+      const t = this.incWant.shift();
+      this.incs.set(`${t.machine ?? ""}|${t.id}`, { gen: statesGen(), win: this.window.id, at: now, list: incidentsOf(t, now - this.window.ms, now) });
+    }
+    return !this.incWant.length;
+  }
+
   // Under the chart: where the team's time went. Totals per kind (a click
   // filters the list), then each incident, newest first.
-  incidents(group, from, now) {
+  incidents(group) {
     const tm = theme();
     const memberOf = (id) => group.team.members.find((m) => m.id === id) ?? null;
-    const all = group.tasks.flatMap((t) => incidentsOf(t, from, now)).sort((a, b) => b.start - a.start);
+    const read = group.tasks.map((t) => this.incidentsFor(t));
+    const all = read.flatMap((x) => x ?? []).sort((a, b) => b.start - a.start);
     const sums = totals(all);
     const lost = all.reduce((n, x) => n + x.ms, 0);
     const list = this.kind ? all.filter((x) => x.kind === this.kind) : all;
@@ -293,6 +342,7 @@ export class RosterView extends View {
         .child(div().text_size(11).font_semibold().text_color(tm.dim).child("INCIDENTS"))
         .child(div().text_size(11).text_color(tm.dim).child(all.length
           ? `${all.length} in this window · ${span(lost)} of waiting in all`
+          : read.includes(null) ? "Reading the history…"
           : "None in this window: nothing waited 5 min or more.")))
       .when(all.length > 0, (el) => el.child(h_flex().flex_wrap().gap(6)
         .child(chip("all", `All ${all.length}`, !this.kind, null, () => { this.kind = null; }))
@@ -351,6 +401,7 @@ export class RosterView extends View {
   render(_cx) {
     const tm = theme();
     const now = Date.now();
+    this.incWant = [];
     const from = now - this.window.ms;
     const groups = rosterOf(served(), stateOf, tasks(), (t) => member(t.assignee, ctxOfTask(t)), from, now);
     const many = groups.some((g) => g.machine);
@@ -397,7 +448,7 @@ export class RosterView extends View {
                 .child(this.watchName(g, x, h))
                 .child(this.watchTrack(g, x, W, from, h)));
             }))
-          .child(this.incidents(g, from, now)))))
+          .child(this.incidents(g)))))
         .when(quiet.length > 0, (el) => el.child(div().pt(14).text_size(11).text_color(tm.dim).child(
           `${quiet.join(" and ")}: ${quiet.length === 1 ? "its team has" : "their teams have"} no board with tasks, so ${quiet.length === 1 ? "it is" : "they are"} not shown. Each machine has its own team.`))));
   }

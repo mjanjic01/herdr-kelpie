@@ -76,7 +76,9 @@ const GAP_KINDS = [
   [/^Started by hand after \d+ finished runs/, "runlimit", () => "run limit"],
 ];
 export function gapKind(text) {
-  for (const [re, kind, label] of GAP_KINDS) { const m = re.exec(String(text ?? "")); if (m) return { kind, label: label(m) }; }
+  const s = String(text ?? "");
+  if (!s.startsWith("Waits") && !s.startsWith("Started by hand")) return null; // most lines: no regex runs (they are slow in the app)
+  for (const [re, kind, label] of GAP_KINDS) { const m = re.exec(s); if (m) return { kind, label: label(m) }; }
   return null;
 }
 export function gapsOf(runs, history, minMs = 30000) {
@@ -100,7 +102,7 @@ export function waitsOf(run, history) {
   const out = [];
   for (let i = 0; i < inRun.length; i++) {
     const h = inRun[i];
-    if (h.member !== run.member || !/ is blocked: /.test(String(h.text))) continue;
+    if (h.member !== run.member || !String(h.text).includes(" is blocked: ")) continue;
     const answer = inRun.slice(i + 1).find((x) => !x.member);
     out.push([h.at, answer?.at ?? run.ended ?? null]);
   }

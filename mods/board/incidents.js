@@ -65,13 +65,26 @@ export const youSpans = (r, hist, now = Date.now()) => (r.events?.length ? runSp
 export const limitSpans = (r, now = Date.now()) => (r.events?.length ? runSpans(r, now).limit.map(([a, z]) => [a, z]) : limitsOf(r));
 export const MIN_MS = 5 * 60000; // shorter waits are normal work, not incidents
 
-const STALL = /( has not started| stopped without writing a result| shows no status and its screen has not changed)/;
-const FAILED = / ended without a result/;
+// Plain text tests where every history line is asked: a regex costs several times as much here.
+const isStall = (s) => s.includes(" has not started") || s.includes(" stopped without writing a result") || s.includes(" shows no status and its screen has not changed");
+const isFailed = (s) => s.includes(" ended without a result");
 const SETUP = /^Secret \S+ (could not be read|is not set on this machine)/;
+
+// The app stops a render that takes too long (between 50 and 100 ms), and the
+// Team tab asks for every task's incidents on every redraw. So what ended before
+// the window (`from`) is skipped by comparing times, before any text is read.
+const runReaches = (r, from) => !r.ended || r.ended >= from || r.end?.at >= from || (r.events ?? []).some((e) => e.at >= from);
+function reaches(t, from) {
+  return t.column === "doing" // it can be waiting now
+    || (t.runs ?? []).some((r) => r.started && (runReaches(r, from) || (r.context?.compactions ?? []).some((c) => c.at + (c.ms ?? 0) >= from)))
+    || (t.waits ?? []).some((w) => !w.to || w.to >= from)
+    || (t.history ?? []).some((h) => h.at >= from);
+}
 
 // The incidents of one task that end inside [from, now], newest first:
 // { kind, task, member, start, end, ms, text }.
 export function incidentsOf(t, from, now = Date.now(), minMs = MIN_MS) {
+  if (!reaches(t, from)) return [];
   const runs = (t.runs ?? []).filter((r) => r.started).sort((a, b) => a.started - b.started);
   const hist = t.history ?? [];
   const out = [];
@@ -84,6 +97,7 @@ export function incidentsOf(t, from, now = Date.now(), minMs = MIN_MS) {
   // Inside runs: the person was asked; the program was at its usage limit.
   const inRun = (at, member) => runs.find((r) => r.member === member && r.started <= at && (r.ended ?? now) >= at) ?? null;
   for (const r of runs) {
+    if (!runReaches(r, from)) continue;
     if (r.events?.length) {
       const sp = runSpans(r, now);
       for (const [a, z, e] of sp.you) {
@@ -91,7 +105,7 @@ export function incidentsOf(t, from, now = Date.now(), minMs = MIN_MS) {
         add("you", r.member, a, z, line ? String(line.text).replace(/^.*? is blocked: /, "") : "Waited in its terminal for a question or a permission");
       }
       for (const [a, z, e] of sp.limit) add("limit", r.member, a, z, `at the ${e.program ?? r.program ?? "program"} usage limit${e.until ? ` (reset ${e.until})` : ""}`);
-      for (const [a, z] of sp.stall) add("stall", r.member, a, z, hist.find((h) => h.member === r.member && Math.abs(h.at - a) < 10000 && STALL.test(String(h.text)))?.text?.replace(/ Peek at .*$/, "") ?? "Stalled");
+      for (const [a, z] of sp.stall) add("stall", r.member, a, z, hist.find((h) => h.member === r.member && Math.abs(h.at - a) < 10000 && isStall(String(h.text)))?.text?.replace(/ Peek at .*$/, "") ?? "Stalled");
       for (const [a, z] of sp.slot) add("slot", r.member, a, z, "Waited for a browser slot");
       continue;
     }
@@ -112,6 +126,7 @@ export function incidentsOf(t, from, now = Date.now(), minMs = MIN_MS) {
   const recordedFrom = waits.length ? waits[0].from : Infinity;
   // Between runs: why the next one started late (before the engine recorded waits).
   for (let i = 1; i < runs.length; i++) {
+    if (runs[i].started < from) continue;
     const before = runs.slice(0, i);
     const start = Math.max(...before.map((r) => r.ended ?? r.started));
     const end = runs[i].started;
@@ -129,14 +144,17 @@ export function incidentsOf(t, from, now = Date.now(), minMs = MIN_MS) {
     add(why && gapKind(why) ? gapKind(why).kind : "idle", t.assignee, start, now, why ?? "Waits in In progress with no reason recorded");
   }
   // From the history: stalls (until the run ends), failed runs, setup problems.
+  const late = runs.filter((r) => runReaches(r, from));
   for (const h of hist) {
+    // An older line counts only as a stall whose run ended inside the window.
+    if (h.at < from && !late.some((r) => r.member === h.member && r.started <= h.at)) continue;
     const text = String(h.text ?? "");
-    if (STALL.test(text)) {
+    if (isStall(text)) {
       const r = inRun(h.at, h.member);
       if (r?.events?.length) continue; // its events have it
       add("stall", h.member, h.at, r ? r.ended ?? now : h.at, text.replace(/ Peek at .*$/, ""));
-    } else if (FAILED.test(text)) add("failed", h.member, h.at, h.at, text);
-    else if (SETUP.test(text)) add("setup", h.member, h.at, h.at, text.replace(/ \(Unable.*$/, ""));
+    } else if (isFailed(text)) add("failed", h.member, h.at, h.at, text);
+    else if (text.startsWith("Secret ") && SETUP.test(text)) add("setup", h.member, h.at, h.at, text.replace(/ \(Unable.*$/, ""));
   }
   return out.sort((a, b) => b.start - a.start);
 }
