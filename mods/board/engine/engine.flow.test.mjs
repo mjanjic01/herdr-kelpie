@@ -536,6 +536,23 @@ test("removing the board ends its watchdog session and removes its record and fo
   } finally { s.cleanup(); }
 });
 
+test("removing a board moves its task folders aside at once and deletes them in the background", () => {
+  const s = watched();
+  try {
+    const made = s.ask({ title: "Something", folder: s.folder, assignee: "Bo", column: "todo" });
+    s.pass();
+    const dir = path.join(s.home, "tasks", made.id);
+    fs.mkdirSync(path.join(dir, "builds"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "builds", "a.txt"), "x");
+    const board = JSON.parse(fs.readFileSync(path.join(s.home, "boards.json"), "utf8"))[0].id;
+    assert.equal(s.ask({ op: "board-remove", board, tasks: true }).box, "done");
+    assert.ok(!fs.existsSync(dir));
+    const trash = path.join(s.home, "trash");
+    for (let i = 0; i < 50 && fs.readdirSync(trash).length; i++) execFileSync("sleep", ["0.1"]);
+    assert.deepEqual(fs.readdirSync(trash), []);
+  } finally { s.cleanup(); }
+});
+
 test("toggling the watchdog off and on leaves exactly one session, and a stray watchdog terminal ends", async () => {
   const s = watched();
   try {

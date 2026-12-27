@@ -20,6 +20,7 @@
 //   board.json                           a summary for agents (see README.md there)
 //   inbox/  done/ failed/ .claimed/      requests and their answers
 //   tasks/<id>/                          brief.md, result.<run>.json, notes, files/
+//   trash/                               removed task folders, deleted in the background
 //   engine/                              this program and its VERSION
 //   engine.log                           what it did (rotated at 1 MB)
 import fs from "node:fs";
@@ -53,6 +54,7 @@ const VERSION = (() => { try { return fs.readFileSync(path.join(path.dirname(new
 
 const P = (...x) => path.join(HOME, ...x);
 const TASKS_DIR = P("tasks");
+const TRASH_DIR = P("trash");
 const WT_ROOT = path.join(os.homedir(), ".herdr/worktrees");
 
 // ---- log ----
@@ -2715,6 +2717,24 @@ async function teamCheck(members, other = true) {
 }
 
 // The board a request means: by id, by a space, or by a folder (the checkout that holds it).
+// Deletes a folder without waiting for it: moved into trash/ (at once, on one
+// disk), then deleted by a process of its own. A task folder can hold builds
+// with a million files; deleting one in this process stopped the whole engine
+// for minutes, and no request or screen got an answer.
+function discard(dir) {
+  const to = path.join(TRASH_DIR, `${path.basename(dir)}-${Date.now()}`);
+  try { fs.mkdirSync(TRASH_DIR, { recursive: true }); fs.renameSync(dir, to); }
+  catch (e) { if (e?.code !== "ENOENT") fs.rmSync(dir, { recursive: true, force: true }); return; }
+  emptyTrash([to]);
+}
+// At the engine's start: what a stopped delete left behind.
+function emptyTrash(dirs = null) {
+  try { dirs ??= fs.readdirSync(TRASH_DIR).map((n) => path.join(TRASH_DIR, n)); } catch { return; }
+  if (!dirs.length) return;
+  const p = spawn("nice", ["-n", "10", "rm", "-rf", ...dirs], { detached: true, stdio: "ignore" });
+  p.on("error", (e) => log("trash:", e?.message ?? e));
+  p.unref();
+}
 async function boardFor(req) {
   if (req.board) { const b = boardById(req.board) ?? boards.find((x) => x.folder === clean(req.board)); if (b) return b; }
   if (req.space && boardOfSpace(req.space)) {
@@ -2881,7 +2901,7 @@ const OPS = {
     for (const r of t.runs ?? []) if (isLive(r)) killRun(r);
     tasks = tasks.filter((x) => x.id !== t.id);
     dirty = true;
-    if (/^k[a-z0-9]+$/.test(t.id)) fs.rmSync(path.join(TASKS_DIR, t.id), { recursive: true, force: true });
+    if (/^k[a-z0-9]+$/.test(t.id)) discard(path.join(TASKS_DIR, t.id));
     return { id: t.id };
   },
   async start(req) {
@@ -3565,6 +3585,7 @@ async function main() {
   load();
   if (!fs.existsSync(P("settings.json"))) dirty = true;
   log("engine", VERSION, "protocol", PROTOCOL, "on", HOME, "hc", HC, "shell", SHELL, "node", process.version);
+  emptyTrash();
   fs.mkdirSync(P("inbox"), { recursive: true });
   // A request or a result makes a pass at once; the timer catches the rest.
   let soon = null;

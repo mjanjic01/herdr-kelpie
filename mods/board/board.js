@@ -3,7 +3,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Popover } from "gpui-base";
 import { theme, props, openOverlay, closeOverlay, run, focused, notify, panes, machines } from "herdr";
-import { depsOpen, depsLine, DEP_DONE, unblockInTab, COLUMNS, MOD, tasks, tasksOf, team, teamWorkers, watchdogOf, member, column, activeRun, liveStatus, runLimit, updateTask, launch, boardSettings, setBoardSettings, setBoardTeam, boardOfSpace, teamsOf, stateOf, outdated, lead, poll, keepEngines, served, request, programTable, uid, programs, knownNow, ago, spaces, busyOn, openFile } from "./state.js";
+import { depsOpen, depsLine, DEP_DONE, unblockInTab, COLUMNS, MOD, tasks, tasksOf, team, teamWorkers, watchdogOf, member, column, activeRun, liveStatus, runLimit, updateTask, launch, boardSettings, setBoardSettings, setBoardTeam, boardOfSpace, teamsOf, stateOf, outdated, lead, poll, keepEngines, served, request, programTable, uid, programs, knownNow, ago, spaces, busyOn, openFile, removingOf } from "./state.js";
 import { button, tiny, memberChip, programIcon, statusGlyph, STATUS_WORDS, colorOf, dot, SPINNER } from "./ui.js";
 import { noteOf, plain, clip } from "./note.js";
 import { limitLine } from "./limit.js";
@@ -79,7 +79,7 @@ export class Board extends View {
     try {
       if (await lead(this.me)) {
         await keepEngines();
-        await poll();
+        await poll(this.me);
       }
       await this.keepBoard();
     } catch (e) { console.log("board: " + (e?.message ?? e)); }
@@ -366,6 +366,9 @@ export class Board extends View {
     const tm = theme();
     const space = this.space();
     if (space && unreachable(space.machine)) return this.offline(space, tm);
+    const here = boardOfSpace(space);
+    const going = here && !here.taskWorktree ? removingOf(here.machine, here.record) : null;
+    if (going) return this.removing(space, going, tm);
     const all = tasksOf(space);
     const byCol = Object.fromEntries(COLUMNS.map((c) => [c.id, all.filter((t) => (column(t.column).id) === c.id).sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0))]));
     const dragged = this.drag ? all.find((t) => t.id === this.drag) : null;
@@ -407,6 +410,21 @@ export class Board extends View {
         .child(div().text_size(13).text_color(tm.muted).text_center().child(`Herdr cannot connect to ${space.machine}, so this board cannot show or change its tasks. Nothing is lost: the tasks, the team and the agents stay on ${space.machine}.`))
         .child(div().text_size(13).text_color(tm.muted).text_center().child("The board comes back by itself when the machine is on the network again."))
         .when(Boolean(overlay), (el) => el.child(button("close-offline", "Close", () => closeOverlay(overlay)))));
+  }
+
+  // The whole pane while the Boards window removes this board: its tasks are on
+  // their way out, so none of them shows or can be started.
+  removing(space, r, tm) {
+    const overlay = props()?.overlay;
+    return v_flex().id("board-root").size_full().relative().bg(tm.canvas).text_color(tm.foreground).items_center().justify_center()
+      .track_focus(this.handle)
+      .on_key_down((e, cx) => { if (e.key === "escape" && overlay) { closeOverlay(overlay); cx.stop_propagation(); } })
+      .child(v_flex().items_center().gap(12).p(28).w(460).rounded(12).bg(tm.surface).border_1().border_color(tm.border)
+        .child(h_flex().items_center().gap(10).child(svg(SPINNER).size(14).flex_none().text_color(tm.working).spin(900))
+          .child(div().text_size(16).font_semibold().child(`Removing ${space.name}${r.tasks ? ` and its ${r.tasks} task${r.tasks === 1 ? "" : "s"}` : ""}`)))
+        .child(div().text_size(13).text_color(tm.muted).text_center().child(r.step))
+        .child(div().text_size(12).text_color(tm.dim).text_center().child("The space stays open, so it gets a new, empty board afterwards."))
+        .when(Boolean(overlay), (el) => el.child(button("close-removing", "Close", () => closeOverlay(overlay)))));
   }
 
   // Why a board is empty: no space, an engine that has not answered, a task's worktree, or no tasks yet.

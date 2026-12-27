@@ -79,6 +79,7 @@ export const served = () => [null, ...machines().filter((m) => m.name && !m.temp
 
 const KEY_SEQS = "boardx.seqs";      // { "<machine>": seq, "": this one's }: tiny, so a change redraws cheaply
 const KEY_PENDING = "boardx.pending"; // requests not yet applied: [{ name, machine, at, kind, ... }]
+const KEY_REMOVING = "boardx.removing"; // boards the Boards window removes now: { "<machine>|<board id>": { at, created, tasks, step } }
 const KEY_SEEN = "boardx.seen";       // the newest event shown per machine
 
 // Engine states live in each view's memory, not in shared state: a shared value
@@ -142,6 +143,24 @@ function overlay(list) {
 
 export const tasks = () => once("tasks", () => overlay(served().flatMap(tasksOn)));
 export const task = (id) => tasks().find((t) => t.id === id) ?? null;
+
+// ---- a board being removed ----
+//
+// The Boards window says what it does, so an open view of that board shows it
+// in place of its tasks. `created` tells the removed board from the new one its
+// space gets, which has the same id. An entry nobody updates stops counting.
+const REMOVING_MS = 180000;
+const freshOnly = (all) => Object.fromEntries(Object.entries(all ?? {}).filter(([, v]) => Date.now() - v.at < REMOVING_MS));
+export function setRemoving(machine, board, patch) {
+  const key = `${machine ?? ""}|${board}`;
+  const all = freshOnly(shared(KEY_REMOVING));
+  if (patch) all[key] = { ...all[key], ...patch, at: Date.now() }; else delete all[key];
+  setShared(KEY_REMOVING, all);
+}
+export function removingOf(machine, record) {
+  const v = record && freshOnly(shared(KEY_REMOVING))[`${machine ?? ""}|${record.id}`];
+  return v && v.created === record.created ? v : null;
+}
 
 // ---- boards and teams ----
 
@@ -738,8 +757,21 @@ export async function lead(me) {
 }
 
 const seqs = {};
+// Another machine's state.json, into the cache. Packed: it is over 1 MB, and on
+// a slow link the plain file took 10 s and more. A temporary file of its own, so
+// two copies at once cannot empty each other's; a cut-off one fails to unpack.
+const COPY = `T="$3.$4.tmp"
+hc exec --on "$1" gzip -c "$2" > "$T.gz" && gunzip -c < "$T.gz" > "$T" && mv -f "$T" "$3"
+R=$?; rm -f "$T" "$T.gz"; exit $R`;
+// Runs fn while the view `me` keeps the lead: lead() lets it go after 9 s, and a
+// second view would start the same slow copy.
+async function leading(me, fn) {
+  let going = true;
+  if (me) (async () => { while (going) { await exec("sleep", ["3"]); if (going) await lead(me); } })().catch(() => {});
+  try { return await fn(); } finally { going = false; }
+}
 // Reads each engine's seq, and its state.json only when seq moved. One setShared per change.
-export async function poll() {
+export async function poll(me = null) {
   const fresh = {};
   for (const machine of served()) {
     const k = keyOf(machine);
@@ -751,7 +783,7 @@ export async function poll() {
       // is copied by the shell into the cache, then read with fs.
       if (machine) {
         await fs.mkdir(`${appHome()}/board/cache`, { recursive: true }).catch(() => {});
-        const c = await exec("sh", ["-c", 'hc exec --on "$1" cat "$2" > "$3.tmp" && mv -f "$3.tmp" "$3"', "sh", machine, `${home}/state.json`, cacheFile(k)], { timeout: 60000 });
+        const c = await leading(me, () => exec("sh", ["-c", COPY, "sh", machine, `${home}/state.json`, cacheFile(k), uid("c")], { timeout: 60000 }));
         if (c.code !== 0) throw new Error(`state.json from ${machine}: ${(c.stderr || c.stdout).trim()}`);
       }
       const st = JSON.parse(await fs.readFile(machine ? cacheFile(k) : `${home}/state.json`, "utf8"));

@@ -41,7 +41,7 @@ export default class Main extends View {
       this.loading = true;
       // A window (Teams, Boards, a task) reads the engines itself while no board
       // view does: removing a board closes its view, and the window must see it go.
-      if (props()?.view) { try { if (await lead(this.me)) { await keepEngines(); await poll(); } } catch {} }
+      if (props()?.view) { try { if (await lead(this.me)) { await keepEngines(); await poll(this.me); } } catch {} }
       try { await loadStates(); } catch {}
       this.loading = false;
       const changed = this.gen !== statesGen();

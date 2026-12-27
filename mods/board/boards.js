@@ -6,7 +6,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { theme, props, closeOverlay, run, home, notify, panes } from "herdr";
-import { MOD, COLUMNS, served, stateOf, tasks, activeRun, spaces, qual, request, teamsOf } from "./state.js";
+import { MOD, COLUMNS, served, stateOf, tasks, activeRun, spaces, qual, request, teamsOf, setRemoving } from "./state.js";
 import { tiny, chips, section, titleRow, closeButton, dot } from "./ui.js";
 import { worktreesOf, dropWorktree, closeSpacesIn, inTurns } from "./worktrees.js";
 
@@ -92,28 +92,40 @@ export class BoardsView extends View {
         // each one is a quick rename, its files go in the background.
         const failed = [];
         let done = 0;
-        this.progress = `Removing ${wts.length} worktree${wts.length === 1 ? "" : "s"}…`;
-        cx.notify();
+        // On the button here, and in the board itself where it is open.
+        const say = (step) => {
+          this.progress = step;
+          setRemoving(machine, b.id, { created: b.created, tasks: mine.length, step });
+          cx.notify();
+        };
+        if (wts.length) say(`Removing ${plural(wts.length, "worktree")}…`);
         await inTurns(wts, async (w) => {
           const err = await dropWorktree(machine, w);
           if (err) failed.push(`${base(w.path)}: ${err}`);
-          this.progress = `Removed ${++done} of ${wts.length} worktrees…`;
-          cx.notify();
+          say(`Removed ${++done} of ${plural(wts.length, "worktree")}…`);
         });
-        this.progress = null;
         if (failed.length) {
+          this.progress = null;
+          setRemoving(machine, b.id, null);
           this.error = `The board stays: ${failed.length} worktree${failed.length === 1 ? "" : "s"} could not be removed. ${failed.join(" · ")}`;
           this.busy = null;
           this.confirm = null;
           return cx.notify();
         }
-        this.removed.add(key);
-        this.confirm = null;
-        cx.notify();
+        // The row stays until the engine answers: gone from the list means removed.
+        say(mine.length ? `Removing ${plural(mine.length, "task")}…` : "Removing the board…");
         try {
-          await request(machine, { op: "board-remove", board: b.id, tasks: mine.length > 0 });
+          await request(machine, { op: "board-remove", board: b.id, tasks: mine.length > 0 }, { wait: 120000 });
+          this.removed.add(key);
+          say(`Removed. Waiting for the new state from ${machine ?? "this computer"}…`);
           if (wts.length) notify({ title: `Board removed: ${base(b.folder)}`, body: `${mine.length} task${mine.length === 1 ? "" : "s"} and ${wts.length} worktree${wts.length === 1 ? "" : "s"} removed. Their branches stay.`, timeout: 6000 });
-        } catch (e) { this.error = String(e?.message ?? e); this.removed.delete(key); }
+        } catch (e) {
+          this.error = String(e?.message ?? e);
+          setRemoving(machine, b.id, null);
+          notify({ title: `Board not removed: ${base(b.folder)}`, body: this.error.slice(0, 200), level: "error", timeout: 10000 });
+        }
+        this.progress = null;
+        this.confirm = null;
         this.busy = null;
         cx.notify();
       });
@@ -147,7 +159,8 @@ export class BoardsView extends View {
           : "Its tasks go too. They have no worktrees left.")))
       .when(asking && dirty.length > 0, (el) => el.child(div().text_size(11).text_color(tm.blocked).child(
         `Uncommitted changes will be lost in: ${dirty.map((w) => base(w.path)).join(", ")}`)))
-      .when(asking, (el) => el.child(div().text_size(11).text_color(tm.dim).child(open.length
+      .when(busy && Boolean(this.progress), (el) => el.child(div().text_size(11).text_color(tm.muted).child("Keep this window open until the board is removed.")))
+      .when(asking && !busy, (el) => el.child(div().text_size(11).text_color(tm.dim).child(open.length
         ? "Its settings, notes and standing rule go. It is open in a space, so it comes back there as a new board with the default settings. Close the space first to remove it for good."
         : "Its settings, notes and standing rule go.")));
   }
